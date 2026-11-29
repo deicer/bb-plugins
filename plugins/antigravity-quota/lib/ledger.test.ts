@@ -125,3 +125,67 @@ test("detects window reset, archives old window, resets baseline to 0, and accum
   assert.equal(month.totalAttributedPct, 110);
   assert.equal(month.mySharePct, 72.7);
 });
+
+test("mid-turn live polls credit myUsedPct without inflating turns and fold into turn completion", () => {
+  const t0 = Date.parse("2026-11-29T19:40:00Z");
+  let state = emptyLedgerState();
+
+  state = applyQuotaSnapshot(
+    state,
+    {
+      observedAt: t0,
+      buckets: [
+        bucket({ id: "gemini-5h", window: "5h", usedPct: 0 }),
+        bucket({ id: "gemini-weekly", window: "weekly", usedPct: 18 }),
+      ],
+    },
+    "baseline",
+  );
+
+  // Mid-turn poll #1: +1.5% 5h, +0.375% weekly, countTurn=false.
+  state = applyQuotaSnapshot(
+    state,
+    {
+      observedAt: t0 + 2 * 60_000,
+      buckets: [
+        bucket({ id: "gemini-5h", window: "5h", usedPct: 1.5 }),
+        bucket({ id: "gemini-weekly", window: "weekly", usedPct: 18.375 }),
+      ],
+    },
+    "me",
+    undefined,
+    { countTurn: false },
+  );
+  assert.equal(state.current["gemini-5h"]!.myUsedPct, 1.5);
+  assert.equal(state.current["gemini-5h"]!.myTurns, 0);
+  assert.equal(state.recentTurns.length, 0);
+
+  // Turn completes with +0.5% additional 5h delta and 0 additional weekly delta.
+  state = applyQuotaSnapshot(
+    state,
+    {
+      observedAt: t0 + 3 * 60_000,
+      buckets: [
+        bucket({ id: "gemini-5h", window: "5h", usedPct: 2.0 }),
+        bucket({ id: "gemini-weekly", window: "weekly", usedPct: 18.375 }),
+      ],
+    },
+    "me",
+    { threadId: "thr_long", threadTitle: "Long active turn" },
+    {
+      countTurn: true,
+      priorTurnDeltas: [
+        { bucketId: "gemini-5h", group: "Gemini Models", window: "5h", deltaPct: 1.5 },
+        { bucketId: "gemini-weekly", group: "Gemini Models", window: "weekly", deltaPct: 0.375 },
+      ],
+    },
+  );
+  // No double counting of myUsedPct, single turn counted, full turn cost recorded in recentTurns.
+  assert.equal(state.current["gemini-5h"]!.myUsedPct, 2.0);
+  assert.equal(state.current["gemini-5h"]!.myTurns, 1);
+  assert.equal(state.current["gemini-weekly"]!.myUsedPct, 0.375);
+  assert.equal(state.current["gemini-weekly"]!.myTurns, 1);
+  assert.equal(state.recentTurns.length, 1);
+  assert.equal(state.recentTurns[0]!.deltas.find((d) => d.bucketId === "gemini-5h")!.deltaPct, 2.0);
+  assert.equal(state.recentTurns[0]!.deltas.find((d) => d.bucketId === "gemini-weekly")!.deltaPct, 0.375);
+});

@@ -91,11 +91,26 @@ export interface TurnContext {
   threadTitle: string;
 }
 
+export interface ApplySnapshotOptions {
+  /**
+   * When false during mode="me" (mid-turn poll or manual refresh while active),
+   * attributes delta to myUsedPct and daily totals without incrementing myTurns
+   * or pushing a partial entry into recentTurns. Defaults to true.
+   */
+  countTurn?: boolean;
+  /**
+   * Per-bucket deltas already credited to myUsedPct by earlier mid-turn polls
+   * during the current turn, folded into the completed turn's recentTurns entry.
+   */
+  priorTurnDeltas?: readonly TurnCostEntry["deltas"][number][];
+}
+
 export function applyQuotaSnapshot(
   prevState: LedgerState,
   snapshot: { observedAt: number; buckets: readonly BucketSnapshot[] },
   mode: AttributionMode,
   turn?: TurnContext,
+  options?: ApplySnapshotOptions,
 ): LedgerState {
   const nextCurrent: Record<string, CurrentWindowLedger> = { ...prevState.current };
   const nextDaily: LedgerState["daily"] = Object.fromEntries(
@@ -103,16 +118,32 @@ export function applyQuotaSnapshot(
   );
   const nextArchived: ArchivedWindow[] = [...prevState.archivedWindows];
   const dateKey = localDateKey(snapshot.observedAt);
+  const countTurn = mode === "me" && (options?.countTurn ?? true);
+  const priorByBucket = new Map<string, TurnCostEntry["deltas"][number]>();
+  for (const item of options?.priorTurnDeltas ?? []) {
+    const existing = priorByBucket.get(item.bucketId);
+    if (existing) {
+      priorByBucket.set(item.bucketId, {
+        ...existing,
+        deltaPct: roundPct(existing.deltaPct + item.deltaPct),
+      });
+    } else {
+      priorByBucket.set(item.bucketId, { ...item, deltaPct: roundPct(item.deltaPct) });
+    }
+  }
   const turnDeltas: TurnCostEntry["deltas"] = [];
 
   for (const bucket of snapshot.buckets) {
     const prev = nextCurrent[bucket.id];
+    const priorDelta = priorByBucket.get(bucket.id)?.deltaPct ?? 0;
+
     if (!prev) {
       const isInitial = mode === "baseline" || prevState.trackingSince === null;
       const myUsedPct = !isInitial && mode === "me" ? roundPct(bucket.usedPct) : 0;
       const othersUsedPct = !isInitial && mode === "others" ? roundPct(bucket.usedPct) : 0;
       const baselineUsedPct = isInitial ? roundPct(bucket.usedPct) : 0;
-      const myTurns = !isInitial && mode === "me" && bucket.usedPct >= MIN_MEANINGFUL_DELTA_PCT ? 1 : 0;
+      const combinedTurnDelta = !isInitial && countTurn ? roundPct(myUsedPct + priorDelta) : 0;
+      const myTurns = !isInitial && countTurn && combinedTurnDelta >= MIN_MEANINGFUL_DELTA_PCT ? 1 : 0;
       nextCurrent[bucket.id] = {
         id: bucket.id,
         group: bucket.group,
@@ -128,11 +159,11 @@ export function applyQuotaSnapshot(
         othersUsedPct,
         myTurns,
       };
-      if (myUsedPct >= MIN_MEANINGFUL_DELTA_PCT || othersUsedPct >= MIN_MEANINGFUL_DELTA_PCT) {
+      if (myUsedPct >= MIN_MEANINGFUL_DELTA_PCT || othersUsedPct >= MIN_MEANINGFUL_DELTA_PCT || myTurns > 0) {
         addDaily(nextDaily, dateKey, bucket.id, { myUsedPct, othersUsedPct, myTurns });
       }
-      if (mode === "me" && myUsedPct >= MIN_MEANINGFUL_DELTA_PCT) {
-        turnDeltas.push({ bucketId: bucket.id, group: bucket.group, window: bucket.window, deltaPct: myUsedPct });
+      if (countTurn && combinedTurnDelta >= MIN_MEANINGFUL_DELTA_PCT) {
+        turnDeltas.push({ bucketId: bucket.id, group: bucket.group, window: bucket.window, deltaPct: combinedTurnDelta });
       }
       continue;
     }
@@ -157,7 +188,7 @@ export function applyQuotaSnapshot(
       const myUsedPct = mode === "me" ? roundPct(bucket.usedPct) : 0;
       const othersUsedPct = mode === "others" ? roundPct(bucket.usedPct) : 0;
       const baselineUsedPct = mode === "baseline" ? roundPct(bucket.usedPct) : 0;
-      const myTurns = mode === "me" && bucket.usedPct >= MIN_MEANINGFUL_DELTA_PCT ? 1 : 0;
+      const myTurns = countTurn && myUsedPct >= MIN_MEANINGFUL_DELTA_PCT ? 1 : 0;
       nextCurrent[bucket.id] = {
         id: bucket.id,
         group: bucket.group,
@@ -173,10 +204,10 @@ export function applyQuotaSnapshot(
         othersUsedPct,
         myTurns,
       };
-      if (myUsedPct >= MIN_MEANINGFUL_DELTA_PCT || othersUsedPct >= MIN_MEANINGFUL_DELTA_PCT) {
+      if (myUsedPct >= MIN_MEANINGFUL_DELTA_PCT || othersUsedPct >= MIN_MEANINGFUL_DELTA_PCT || myTurns > 0) {
         addDaily(nextDaily, dateKey, bucket.id, { myUsedPct, othersUsedPct, myTurns });
       }
-      if (mode === "me" && myUsedPct >= MIN_MEANINGFUL_DELTA_PCT) {
+      if (countTurn && myUsedPct >= MIN_MEANINGFUL_DELTA_PCT) {
         turnDeltas.push({ bucketId: bucket.id, group: bucket.group, window: bucket.window, deltaPct: myUsedPct });
       }
       continue;
@@ -187,7 +218,8 @@ export function applyQuotaSnapshot(
     const addMe = mode === "me" ? delta : 0;
     const addOthers = mode === "others" ? delta : 0;
     const addBaseline = mode === "baseline" ? delta : 0;
-    const addTurn = mode === "me" && delta > 0 ? 1 : 0;
+    const combinedTurnDelta = countTurn ? roundPct(addMe + priorDelta) : 0;
+    const addTurn = countTurn && combinedTurnDelta >= MIN_MEANINGFUL_DELTA_PCT ? 1 : 0;
 
     nextCurrent[bucket.id] = {
       ...prev,
@@ -204,16 +236,16 @@ export function applyQuotaSnapshot(
       myTurns: prev.myTurns + addTurn,
     };
 
-    if (addMe > 0 || addOthers > 0) {
+    if (addMe > 0 || addOthers > 0 || addTurn > 0) {
       addDaily(nextDaily, dateKey, bucket.id, { myUsedPct: addMe, othersUsedPct: addOthers, myTurns: addTurn });
     }
-    if (addMe > 0) {
-      turnDeltas.push({ bucketId: bucket.id, group: bucket.group, window: bucket.window, deltaPct: addMe });
+    if (countTurn && combinedTurnDelta >= MIN_MEANINGFUL_DELTA_PCT) {
+      turnDeltas.push({ bucketId: bucket.id, group: bucket.group, window: bucket.window, deltaPct: combinedTurnDelta });
     }
   }
 
   const nextRecentTurns = [...prevState.recentTurns];
-  if (mode === "me" && turn && turnDeltas.length > 0) {
+  if (countTurn && turn && turnDeltas.length > 0) {
     nextRecentTurns.unshift({
       id: `${turn.threadId}:${snapshot.observedAt}`,
       at: snapshot.observedAt,
