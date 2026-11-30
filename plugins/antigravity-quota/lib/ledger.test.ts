@@ -189,3 +189,87 @@ test("mid-turn live polls credit myUsedPct without inflating turns and fold into
   assert.equal(state.recentTurns[0]!.deltas.find((d) => d.bucketId === "gemini-5h")!.deltaPct, 2.0);
   assert.equal(state.recentTurns[0]!.deltas.find((d) => d.bucketId === "gemini-weekly")!.deltaPct, 0.375);
 });
+
+test("ignores downward replica jitter while resetTime is unchanged and resets when window returns to untouched", () => {
+  const t0 = Date.parse("2026-11-30T11:00:00Z");
+  let state = emptyLedgerState();
+
+  // Baseline at 18.7% weekly, 5% 5h.
+  state = applyQuotaSnapshot(
+    state,
+    {
+      observedAt: t0,
+      buckets: [
+        bucket({ id: "gemini-5h", window: "5h", usedPct: 5.0, resetTime: "2026-11-30T16:00:00Z" }),
+        bucket({ id: "gemini-weekly", window: "weekly", usedPct: 18.7, resetTime: "2026-12-03T07:12:16Z" }),
+      ],
+    },
+    "baseline",
+  );
+
+  // My turns raise weekly to 26.89%.
+  state = applyQuotaSnapshot(
+    state,
+    {
+      observedAt: t0 + 60_000,
+      buckets: [
+        bucket({ id: "gemini-5h", window: "5h", usedPct: 8.5, resetTime: "2026-11-30T16:00:00Z" }),
+        bucket({ id: "gemini-weekly", window: "weekly", usedPct: 26.89, resetTime: "2026-12-03T07:12:16Z" }),
+      ],
+    },
+    "me",
+    { threadId: "thr_1", threadTitle: "Work" },
+  );
+
+  // Backend wobbles downward by >1% (26.89% -> 25.4%) with the EXACT SAME resetTime.
+  // Must NOT trigger a false window reset or misattribute 25.4% to "others".
+  state = applyQuotaSnapshot(
+    state,
+    {
+      observedAt: t0 + 120_000,
+      buckets: [
+        bucket({ id: "gemini-5h", window: "5h", usedPct: 7.2, resetTime: "2026-11-30T16:00:00Z" }),
+        bucket({ id: "gemini-weekly", window: "weekly", usedPct: 25.4, resetTime: "2026-12-03T07:12:16Z" }),
+      ],
+    },
+    "others",
+  );
+
+  assert.equal(state.archivedWindows.length, 0);
+  assert.equal(state.current["gemini-weekly"]!.baselineUsedPct, 18.7);
+  assert.equal(state.current["gemini-weekly"]!.myUsedPct, 8.19);
+  assert.equal(state.current["gemini-weekly"]!.othersUsedPct, 0);
+  assert.equal(state.current["gemini-weekly"]!.lastUsedPct, 26.89);
+  assert.equal(state.current["gemini-weekly"]!.lastRemainingPct, 73.11);
+
+  // Rebound back to 26.89% must not double-count.
+  state = applyQuotaSnapshot(
+    state,
+    {
+      observedAt: t0 + 180_000,
+      buckets: [
+        bucket({ id: "gemini-5h", window: "5h", usedPct: 8.5, resetTime: "2026-11-30T16:00:00Z" }),
+        bucket({ id: "gemini-weekly", window: "weekly", usedPct: 26.89, resetTime: "2026-12-03T07:12:16Z" }),
+      ],
+    },
+    "others",
+  );
+  assert.equal(state.current["gemini-weekly"]!.othersUsedPct, 0);
+
+  // Real 5h reset back to untouched (resetTime=null, usedPct=0) archives 5h window cleanly.
+  state = applyQuotaSnapshot(
+    state,
+    {
+      observedAt: t0 + 6 * 3_600_000,
+      buckets: [
+        bucket({ id: "gemini-5h", window: "5h", usedPct: 0, remainingPct: 100, resetTime: null }),
+        bucket({ id: "gemini-weekly", window: "weekly", usedPct: 26.89, resetTime: "2026-12-03T07:12:16Z" }),
+      ],
+    },
+    "others",
+  );
+  assert.equal(state.archivedWindows.length, 1);
+  assert.equal(state.archivedWindows[0]!.bucketId, "gemini-5h");
+  assert.equal(state.current["gemini-5h"]!.myUsedPct, 0);
+  assert.equal(state.current["gemini-5h"]!.resetTime, null);
+});

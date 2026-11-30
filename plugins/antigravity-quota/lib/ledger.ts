@@ -10,7 +10,7 @@ import type {
 } from "./contract.ts";
 
 const RESET_JUMP_THRESHOLD_MS = 5 * 60_000;
-const USED_DROP_RESET_THRESHOLD_PCT = 1.0;
+const FALLBACK_USED_DROP_RESET_THRESHOLD_PCT = 5.0;
 const MIN_MEANINGFUL_DELTA_PCT = 0.0005;
 const MAX_DAILY_DAYS = 95;
 const MAX_ARCHIVED_WINDOWS = 200;
@@ -50,13 +50,27 @@ function parseMs(iso: string | null): number | null {
 function isWindowReset(prev: CurrentWindowLedger, next: BucketSnapshot): boolean {
   const prevResetMs = parseMs(prev.resetTime);
   const nextResetMs = parseMs(next.resetTime);
-  if (prevResetMs !== null && nextResetMs !== null && nextResetMs - prevResetMs > RESET_JUMP_THRESHOLD_MS) {
-    return true;
+
+  // When both snapshots carry a concrete reset_time, trust reset_time exclusively:
+  // Google Antigravity's remaining_fraction can wobble downward by ~0.5–2% across
+  // backend replicas / smoothing without the window actually resetting.
+  if (prevResetMs !== null && nextResetMs !== null) {
+    return nextResetMs - prevResetMs > RESET_JUMP_THRESHOLD_MS;
   }
-  if (prev.lastUsedPct - next.usedPct > USED_DROP_RESET_THRESHOLD_PCT) {
-    return true;
+
+  // A previously active window returning to untouched (reset_time=null, ~0% used)
+  // means the window expired and reset back to 100% remaining.
+  if (prevResetMs !== null && nextResetMs === null) {
+    return next.usedPct < MIN_MEANINGFUL_DELTA_PCT && prev.lastUsedPct >= MIN_MEANINGFUL_DELTA_PCT;
   }
-  return false;
+
+  // An untouched window (reset_time=null) receiving its first usage is starting, not resetting.
+  if (prevResetMs === null && nextResetMs !== null) {
+    return false;
+  }
+
+  // Fallback only when neither snapshot provides a reset_time.
+  return prev.lastUsedPct - next.usedPct > FALLBACK_USED_DROP_RESET_THRESHOLD_PCT;
 }
 
 function addDaily(
@@ -221,15 +235,26 @@ export function applyQuotaSnapshot(
     const combinedTurnDelta = countTurn ? roundPct(addMe + priorDelta) : 0;
     const addTurn = countTurn && combinedTurnDelta >= MIN_MEANINGFUL_DELTA_PCT ? 1 : 0;
 
+    const prevResetMs = parseMs(prev.resetTime);
+    const nextResetMs = parseMs(bucket.resetTime);
+    const nextResetTime =
+      nextResetMs !== null && (prevResetMs === null || nextResetMs >= prevResetMs)
+        ? bucket.resetTime
+        : prev.resetTime;
+    const nextLastUsedPct = Math.max(prev.lastUsedPct, bucket.usedPct);
+    const nextLastRemainingPct = bucket.usedPct >= prev.lastUsedPct
+      ? bucket.remainingPct
+      : roundPct(100 - nextLastUsedPct);
+
     nextCurrent[bucket.id] = {
       ...prev,
       group: bucket.group,
       window: bucket.window,
       label: bucket.label,
-      resetTime: bucket.resetTime ?? prev.resetTime,
+      resetTime: nextResetTime,
       lastObservedAt: snapshot.observedAt,
-      lastUsedPct: Math.max(prev.lastUsedPct, bucket.usedPct),
-      lastRemainingPct: bucket.remainingPct,
+      lastUsedPct: nextLastUsedPct,
+      lastRemainingPct: nextLastRemainingPct,
       baselineUsedPct: roundPct(prev.baselineUsedPct + addBaseline),
       myUsedPct: roundPct(prev.myUsedPct + addMe),
       othersUsedPct: roundPct(prev.othersUsedPct + addOthers),

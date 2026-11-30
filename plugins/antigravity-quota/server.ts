@@ -74,8 +74,13 @@ export default function plugin(bb: BbPluginApi) {
 
   async function readState(): Promise<LedgerState> {
     const raw = await bb.storage.kv.get<unknown>(LEDGER_KV_KEY);
+    if (raw === undefined || raw === null) return emptyLedgerState();
     const parsed = ledgerStateSchema.safeParse(raw);
-    return parsed.success ? parsed.data : emptyLedgerState();
+    if (!parsed.success) {
+      bb.log.warn(`stored quota ledger failed schema validation, falling back to empty state: ${parsed.error.message}`);
+      return emptyLedgerState();
+    }
+    return parsed.data;
   }
 
   async function writeState(state: LedgerState): Promise<void> {
