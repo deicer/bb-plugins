@@ -10,7 +10,7 @@ import type {
 } from "./contract.ts";
 
 const RESET_JUMP_THRESHOLD_MS = 5 * 60_000;
-const USED_DROP_RESET_THRESHOLD_PCT = 1.0;
+const FALLBACK_USED_DROP_RESET_THRESHOLD_PCT = 5.0;
 const MIN_MEANINGFUL_DELTA_PCT = 0.0005;
 const MAX_DAILY_DAYS = 95;
 const MAX_ARCHIVED_WINDOWS = 200;
@@ -50,13 +50,27 @@ function parseMs(iso: string | null): number | null {
 function isWindowReset(prev: CurrentWindowLedger, next: BucketSnapshot): boolean {
   const prevResetMs = parseMs(prev.resetTime);
   const nextResetMs = parseMs(next.resetTime);
-  if (prevResetMs !== null && nextResetMs !== null && nextResetMs - prevResetMs > RESET_JUMP_THRESHOLD_MS) {
-    return true;
+
+  // When both snapshots carry a concrete reset_time, trust reset_time exclusively:
+  // Google Antigravity's remaining_fraction can wobble downward by ~0.5–2% across
+  // backend replicas / smoothing without the window actually resetting.
+  if (prevResetMs !== null && nextResetMs !== null) {
+    return nextResetMs - prevResetMs > RESET_JUMP_THRESHOLD_MS;
   }
-  if (prev.lastUsedPct - next.usedPct > USED_DROP_RESET_THRESHOLD_PCT) {
-    return true;
+
+  // A previously active window returning to untouched (reset_time=null, ~0% used)
+  // means the window expired and reset back to 100% remaining.
+  if (prevResetMs !== null && nextResetMs === null) {
+    return next.usedPct < MIN_MEANINGFUL_DELTA_PCT && prev.lastUsedPct >= MIN_MEANINGFUL_DELTA_PCT;
   }
-  return false;
+
+  // An untouched window (reset_time=null) receiving its first usage is starting, not resetting.
+  if (prevResetMs === null && nextResetMs !== null) {
+    return false;
+  }
+
+  // Fallback only when neither snapshot provides a reset_time.
+  return prev.lastUsedPct - next.usedPct > FALLBACK_USED_DROP_RESET_THRESHOLD_PCT;
 }
 
 function addDaily(
@@ -91,11 +105,26 @@ export interface TurnContext {
   threadTitle: string;
 }
 
+export interface ApplySnapshotOptions {
+  /**
+   * When false during mode="me" (mid-turn poll or manual refresh while active),
+   * attributes delta to myUsedPct and daily totals without incrementing myTurns
+   * or pushing a partial entry into recentTurns. Defaults to true.
+   */
+  countTurn?: boolean;
+  /**
+   * Per-bucket deltas already credited to myUsedPct by earlier mid-turn polls
+   * during the current turn, folded into the completed turn's recentTurns entry.
+   */
+  priorTurnDeltas?: readonly TurnCostEntry["deltas"][number][];
+}
+
 export function applyQuotaSnapshot(
   prevState: LedgerState,
   snapshot: { observedAt: number; buckets: readonly BucketSnapshot[] },
   mode: AttributionMode,
   turn?: TurnContext,
+  options?: ApplySnapshotOptions,
 ): LedgerState {
   const nextCurrent: Record<string, CurrentWindowLedger> = { ...prevState.current };
   const nextDaily: LedgerState["daily"] = Object.fromEntries(
@@ -103,16 +132,32 @@ export function applyQuotaSnapshot(
   );
   const nextArchived: ArchivedWindow[] = [...prevState.archivedWindows];
   const dateKey = localDateKey(snapshot.observedAt);
+  const countTurn = mode === "me" && (options?.countTurn ?? true);
+  const priorByBucket = new Map<string, TurnCostEntry["deltas"][number]>();
+  for (const item of options?.priorTurnDeltas ?? []) {
+    const existing = priorByBucket.get(item.bucketId);
+    if (existing) {
+      priorByBucket.set(item.bucketId, {
+        ...existing,
+        deltaPct: roundPct(existing.deltaPct + item.deltaPct),
+      });
+    } else {
+      priorByBucket.set(item.bucketId, { ...item, deltaPct: roundPct(item.deltaPct) });
+    }
+  }
   const turnDeltas: TurnCostEntry["deltas"] = [];
 
   for (const bucket of snapshot.buckets) {
     const prev = nextCurrent[bucket.id];
+    const priorDelta = priorByBucket.get(bucket.id)?.deltaPct ?? 0;
+
     if (!prev) {
       const isInitial = mode === "baseline" || prevState.trackingSince === null;
       const myUsedPct = !isInitial && mode === "me" ? roundPct(bucket.usedPct) : 0;
       const othersUsedPct = !isInitial && mode === "others" ? roundPct(bucket.usedPct) : 0;
       const baselineUsedPct = isInitial ? roundPct(bucket.usedPct) : 0;
-      const myTurns = !isInitial && mode === "me" && bucket.usedPct >= MIN_MEANINGFUL_DELTA_PCT ? 1 : 0;
+      const combinedTurnDelta = !isInitial && countTurn ? roundPct(myUsedPct + priorDelta) : 0;
+      const myTurns = !isInitial && countTurn && combinedTurnDelta >= MIN_MEANINGFUL_DELTA_PCT ? 1 : 0;
       nextCurrent[bucket.id] = {
         id: bucket.id,
         group: bucket.group,
@@ -128,11 +173,11 @@ export function applyQuotaSnapshot(
         othersUsedPct,
         myTurns,
       };
-      if (myUsedPct >= MIN_MEANINGFUL_DELTA_PCT || othersUsedPct >= MIN_MEANINGFUL_DELTA_PCT) {
+      if (myUsedPct >= MIN_MEANINGFUL_DELTA_PCT || othersUsedPct >= MIN_MEANINGFUL_DELTA_PCT || myTurns > 0) {
         addDaily(nextDaily, dateKey, bucket.id, { myUsedPct, othersUsedPct, myTurns });
       }
-      if (mode === "me" && myUsedPct >= MIN_MEANINGFUL_DELTA_PCT) {
-        turnDeltas.push({ bucketId: bucket.id, group: bucket.group, window: bucket.window, deltaPct: myUsedPct });
+      if (countTurn && combinedTurnDelta >= MIN_MEANINGFUL_DELTA_PCT) {
+        turnDeltas.push({ bucketId: bucket.id, group: bucket.group, window: bucket.window, deltaPct: combinedTurnDelta });
       }
       continue;
     }
@@ -157,7 +202,7 @@ export function applyQuotaSnapshot(
       const myUsedPct = mode === "me" ? roundPct(bucket.usedPct) : 0;
       const othersUsedPct = mode === "others" ? roundPct(bucket.usedPct) : 0;
       const baselineUsedPct = mode === "baseline" ? roundPct(bucket.usedPct) : 0;
-      const myTurns = mode === "me" && bucket.usedPct >= MIN_MEANINGFUL_DELTA_PCT ? 1 : 0;
+      const myTurns = countTurn && myUsedPct >= MIN_MEANINGFUL_DELTA_PCT ? 1 : 0;
       nextCurrent[bucket.id] = {
         id: bucket.id,
         group: bucket.group,
@@ -173,10 +218,10 @@ export function applyQuotaSnapshot(
         othersUsedPct,
         myTurns,
       };
-      if (myUsedPct >= MIN_MEANINGFUL_DELTA_PCT || othersUsedPct >= MIN_MEANINGFUL_DELTA_PCT) {
+      if (myUsedPct >= MIN_MEANINGFUL_DELTA_PCT || othersUsedPct >= MIN_MEANINGFUL_DELTA_PCT || myTurns > 0) {
         addDaily(nextDaily, dateKey, bucket.id, { myUsedPct, othersUsedPct, myTurns });
       }
-      if (mode === "me" && myUsedPct >= MIN_MEANINGFUL_DELTA_PCT) {
+      if (countTurn && myUsedPct >= MIN_MEANINGFUL_DELTA_PCT) {
         turnDeltas.push({ bucketId: bucket.id, group: bucket.group, window: bucket.window, deltaPct: myUsedPct });
       }
       continue;
@@ -187,33 +232,45 @@ export function applyQuotaSnapshot(
     const addMe = mode === "me" ? delta : 0;
     const addOthers = mode === "others" ? delta : 0;
     const addBaseline = mode === "baseline" ? delta : 0;
-    const addTurn = mode === "me" && delta > 0 ? 1 : 0;
+    const combinedTurnDelta = countTurn ? roundPct(addMe + priorDelta) : 0;
+    const addTurn = countTurn && combinedTurnDelta >= MIN_MEANINGFUL_DELTA_PCT ? 1 : 0;
+
+    const prevResetMs = parseMs(prev.resetTime);
+    const nextResetMs = parseMs(bucket.resetTime);
+    const nextResetTime =
+      nextResetMs !== null && (prevResetMs === null || nextResetMs >= prevResetMs)
+        ? bucket.resetTime
+        : prev.resetTime;
+    const nextLastUsedPct = Math.max(prev.lastUsedPct, bucket.usedPct);
+    const nextLastRemainingPct = bucket.usedPct >= prev.lastUsedPct
+      ? bucket.remainingPct
+      : roundPct(100 - nextLastUsedPct);
 
     nextCurrent[bucket.id] = {
       ...prev,
       group: bucket.group,
       window: bucket.window,
       label: bucket.label,
-      resetTime: bucket.resetTime ?? prev.resetTime,
+      resetTime: nextResetTime,
       lastObservedAt: snapshot.observedAt,
-      lastUsedPct: Math.max(prev.lastUsedPct, bucket.usedPct),
-      lastRemainingPct: bucket.remainingPct,
+      lastUsedPct: nextLastUsedPct,
+      lastRemainingPct: nextLastRemainingPct,
       baselineUsedPct: roundPct(prev.baselineUsedPct + addBaseline),
       myUsedPct: roundPct(prev.myUsedPct + addMe),
       othersUsedPct: roundPct(prev.othersUsedPct + addOthers),
       myTurns: prev.myTurns + addTurn,
     };
 
-    if (addMe > 0 || addOthers > 0) {
+    if (addMe > 0 || addOthers > 0 || addTurn > 0) {
       addDaily(nextDaily, dateKey, bucket.id, { myUsedPct: addMe, othersUsedPct: addOthers, myTurns: addTurn });
     }
-    if (addMe > 0) {
-      turnDeltas.push({ bucketId: bucket.id, group: bucket.group, window: bucket.window, deltaPct: addMe });
+    if (countTurn && combinedTurnDelta >= MIN_MEANINGFUL_DELTA_PCT) {
+      turnDeltas.push({ bucketId: bucket.id, group: bucket.group, window: bucket.window, deltaPct: combinedTurnDelta });
     }
   }
 
   const nextRecentTurns = [...prevState.recentTurns];
-  if (mode === "me" && turn && turnDeltas.length > 0) {
+  if (countTurn && turn && turnDeltas.length > 0) {
     nextRecentTurns.unshift({
       id: `${turn.threadId}:${snapshot.observedAt}`,
       at: snapshot.observedAt,

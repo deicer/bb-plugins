@@ -6,6 +6,7 @@ import {
   rpcContract,
   type Dashboard,
   type LedgerState,
+  type TurnCostEntry,
 } from "./lib/contract.ts";
 import {
   applyQuotaSnapshot,
@@ -19,6 +20,7 @@ export { rpcContract };
 
 const LEDGER_KV_KEY = "ledger:v1";
 const POLL_COOLDOWN_MS = 4_000;
+const STALE_DASHBOARD_MS = 60_000;
 
 function formatPct(value: number): string {
   return value >= 10 ? `${value.toFixed(1)}%` : `${value.toFixed(2)}%`;
@@ -27,7 +29,9 @@ function formatPct(value: number): string {
 export default function plugin(bb: BbPluginApi) {
   const host = bb.hosts.experimental_client({ contract: hostContract });
   const activeThreads = new Set<string>();
+  const pendingMidTurnDeltas = new Map<string, TurnCostEntry["deltas"][number]>();
   let lastTurnEndedAt = 0;
+  let staleRefreshInFlight = false;
   let queue: Promise<unknown> = Promise.resolve();
 
   function enqueue<T>(task: () => Promise<T>): Promise<T> {
@@ -36,10 +40,47 @@ export default function plugin(bb: BbPluginApi) {
     return run;
   }
 
+  async function syncActiveThreads(): Promise<number> {
+    try {
+      const listed = await bb.sdk.threads.list({ archived: false, includeHidden: true });
+      activeThreads.clear();
+      for (const thread of listed) {
+        if (thread.status === "active" && isAntigravityProviderId(thread.providerId)) {
+          activeThreads.add(thread.id);
+        }
+      }
+    } catch {
+      // Keep existing in-memory set if thread listing temporarily fails.
+    }
+    return activeThreads.size;
+  }
+
+  function recordMidTurnDeltas(prev: LedgerState, next: LedgerState): void {
+    for (const [bucketId, nextBucket] of Object.entries(next.current)) {
+      const prevBucket = prev.current[bucketId];
+      const delta = prevBucket && prevBucket.startedAt === nextBucket.startedAt
+        ? Math.round(Math.max(0, nextBucket.myUsedPct - prevBucket.myUsedPct) * 10_000) / 10_000
+        : nextBucket.myUsedPct;
+      if (delta <= 0) continue;
+      const existing = pendingMidTurnDeltas.get(bucketId);
+      pendingMidTurnDeltas.set(bucketId, {
+        bucketId,
+        group: nextBucket.group,
+        window: nextBucket.window,
+        deltaPct: Math.round(((existing?.deltaPct ?? 0) + delta) * 10_000) / 10_000,
+      });
+    }
+  }
+
   async function readState(): Promise<LedgerState> {
     const raw = await bb.storage.kv.get<unknown>(LEDGER_KV_KEY);
+    if (raw === undefined || raw === null) return emptyLedgerState();
     const parsed = ledgerStateSchema.safeParse(raw);
-    return parsed.success ? parsed.data : emptyLedgerState();
+    if (!parsed.success) {
+      bb.log.warn(`stored quota ledger failed schema validation, falling back to empty state: ${parsed.error.message}`);
+      return emptyLedgerState();
+    }
+    return parsed.data;
   }
 
   async function writeState(state: LedgerState): Promise<void> {
@@ -60,6 +101,7 @@ export default function plugin(bb: BbPluginApi) {
 
   async function pollLocked(options: {
     mode: AttributionMode;
+    countTurn?: boolean;
     force?: boolean;
     hostId?: string | null;
     turn?: TurnContext;
@@ -106,13 +148,50 @@ export default function plugin(bb: BbPluginApi) {
     }
 
     const effectiveMode: AttributionMode = current.trackingSince === null ? "baseline" : options.mode;
-    const next = applyQuotaSnapshot(current, snapshot, effectiveMode, options.turn);
+    const countTurn = effectiveMode === "me" ? (options.countTurn ?? true) : false;
+    const priorTurnDeltas = countTurn ? Array.from(pendingMidTurnDeltas.values()) : undefined;
+    const next = applyQuotaSnapshot(current, snapshot, effectiveMode, options.turn, {
+      countTurn,
+      priorTurnDeltas,
+    });
+    if (effectiveMode === "me") {
+      if (countTurn) {
+        pendingMidTurnDeltas.clear();
+      } else {
+        recordMidTurnDeltas(current, next);
+      }
+    }
     await writeState(next);
     return next;
   }
 
-  async function getDashboard(): Promise<Dashboard> {
+  function scheduleStaleRefreshIfNeeded(state: LedgerState): void {
+    if (staleRefreshInFlight) return;
+    if (state.lastPollAt !== null && Date.now() - state.lastPollAt < STALE_DASHBOARD_MS) return;
+    staleRefreshInFlight = true;
+    void enqueue(async () => {
+      const activeCount = await syncActiveThreads();
+      if (activeCount > 0) {
+        return pollLocked({ mode: "me", countTurn: false, force: false });
+      }
+      if (Date.now() - lastTurnEndedAt < 30_000) {
+        return readState();
+      }
+      return pollLocked({ mode: "others", force: false });
+    })
+      .catch((cause: unknown) => {
+        bb.log.warn(`background dashboard quota refresh failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+      })
+      .finally(() => {
+        staleRefreshInFlight = false;
+      });
+  }
+
+  async function getDashboard(triggerStaleRefresh = false): Promise<Dashboard> {
     const state = await readState();
+    if (triggerStaleRefresh) {
+      scheduleStaleRefreshIfNeeded(state);
+    }
     return buildDashboard(state, activeThreads.size);
   }
 
@@ -127,19 +206,22 @@ export default function plugin(bb: BbPluginApi) {
   }
 
   bb.rpc.register(defineRpcContract(rpcContract), {
-    dashboard: async () => getDashboard(),
+    dashboard: async () => getDashboard(true),
     refresh: async (_input, context) => {
-      const state = await enqueue(() =>
-        pollLocked({
-          mode: activeThreads.size > 0 ? "me" : "others",
+      const state = await enqueue(async () => {
+        const activeCount = await syncActiveThreads();
+        return pollLocked({
+          mode: activeCount > 0 ? "me" : "others",
+          countTurn: false,
           force: true,
           signal: context.experimental_signal,
-        }),
-      );
+        });
+      });
       return buildDashboard(state, activeThreads.size);
     },
     reset: async () => {
       const state = await enqueue(async () => {
+        pendingMidTurnDeltas.clear();
         const fresh = emptyLedgerState();
         await writeState(fresh);
         return pollLocked({ mode: "baseline", force: true });
@@ -150,11 +232,18 @@ export default function plugin(bb: BbPluginApi) {
 
   // Mark Antigravity threads as active without polling mid-flight (an agy /usage call
   // takes ~3-5s and could otherwise race with the turn's first LLM call and misattribute
-  // our own usage to "others"). Idle polling runs every 2 minutes when no turn is active.
+  // our own usage to "others"). Periodic polling runs every 2 minutes in both active ("me")
+  // and idle ("others") states.
   bb.events.on("thread.active", ({ thread }) => {
     if (!isAntigravityProviderId(thread.providerId)) return;
     activeThreads.add(thread.id);
   });
+
+  for (const event of ["thread.archived", "thread.deleted"] as const) {
+    bb.events.on(event, ({ thread }) => {
+      activeThreads.delete(thread.id);
+    });
+  }
 
   // Post-turn snapshot attributes quota spent during our BB turn to "me".
   for (const event of ["thread.idle", "thread.failed"] as const) {
@@ -167,6 +256,7 @@ export default function plugin(bb: BbPluginApi) {
       await enqueue(() =>
         pollLocked({
           mode: "me",
+          countTurn: true,
           force: true,
           hostId,
           turn: { threadId: thread.id, threadTitle },
@@ -177,11 +267,17 @@ export default function plugin(bb: BbPluginApi) {
     });
   }
 
-  // Periodic background poll catches family/other-device usage and window resets while idle.
+  // Periodic background poll updates personal usage live during long active turns
+  // and catches family/other-device usage and window resets while idle.
   bb.background.schedule("poll-quota", "*/2 * * * *", async () => {
-    if (activeThreads.size > 0 || Date.now() - lastTurnEndedAt < 30_000) return;
-    await enqueue(() => {
-      if (activeThreads.size > 0 || Date.now() - lastTurnEndedAt < 30_000) return readState();
+    await enqueue(async () => {
+      const activeCount = await syncActiveThreads();
+      if (activeCount > 0) {
+        return pollLocked({ mode: "me", countTurn: false, force: false });
+      }
+      if (Date.now() - lastTurnEndedAt < 30_000) {
+        return readState();
+      }
       return pollLocked({ mode: "others", force: false });
     }).catch((cause: unknown) => {
       bb.log.warn(`scheduled quota poll failed: ${cause instanceof Error ? cause.message : String(cause)}`);
@@ -192,19 +288,17 @@ export default function plugin(bb: BbPluginApi) {
   // seeding any already-active Antigravity threads first so reloads mid-turn never misattribute.
   bb.background.service("initial-snapshot", {
     start: async (signal) => {
-      try {
-        const listed = await bb.sdk.threads.list({ archived: false, includeHidden: true });
-        for (const thread of listed) {
-          if (thread.status === "active" && isAntigravityProviderId(thread.providerId)) {
-            activeThreads.add(thread.id);
-          }
-        }
-      } catch {
-        // Non-fatal: active thread tracking will still catch subsequent lifecycle events.
-      }
+      const activeCount = await syncActiveThreads();
       const state = await readState();
       if (state.trackingSince === null || state.lastPollAt === null || Date.now() - state.lastPollAt > 5 * 60_000) {
-        await enqueue(() => pollLocked({ mode: activeThreads.size > 0 ? "me" : "others", force: false, signal })).catch((cause: unknown) => {
+        await enqueue(() =>
+          pollLocked({
+            mode: activeCount > 0 ? "me" : "others",
+            countTurn: false,
+            force: false,
+            signal,
+          }),
+        ).catch((cause: unknown) => {
           if (!signal.aborted) {
             bb.log.warn(`initial quota snapshot failed: ${cause instanceof Error ? cause.message : String(cause)}`);
           }
@@ -224,12 +318,16 @@ export default function plugin(bb: BbPluginApi) {
       const json = argv.includes("--json");
       const sub = argv.find((arg) => !arg.startsWith("-")) ?? "status";
       if (sub === "refresh") {
-        const state = await enqueue(() => pollLocked({ mode: activeThreads.size > 0 ? "me" : "others", force: true }));
+        const state = await enqueue(async () => {
+          const activeCount = await syncActiveThreads();
+          return pollLocked({ mode: activeCount > 0 ? "me" : "others", countTurn: false, force: true });
+        });
         const dashboard = buildDashboard(state, activeThreads.size);
         return { exitCode: 0, stdout: json ? JSON.stringify(dashboard, null, 2) : formatCliSummary(dashboard) };
       }
       if (sub === "reset") {
         const state = await enqueue(async () => {
+          pendingMidTurnDeltas.clear();
           await writeState(emptyLedgerState());
           return pollLocked({ mode: "baseline", force: true });
         });
@@ -240,7 +338,7 @@ export default function plugin(bb: BbPluginApi) {
         };
       }
       if (sub === "status") {
-        const dashboard = await getDashboard();
+        const dashboard = await getDashboard(false);
         return { exitCode: 0, stdout: json ? JSON.stringify(dashboard, null, 2) : formatCliSummary(dashboard) };
       }
       return { exitCode: 1, stderr: `Неизвестная команда: ${sub}. Используйте: status, refresh, reset` };
