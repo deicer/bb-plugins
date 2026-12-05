@@ -11,9 +11,12 @@
 
 import {
   ATTRIBUTE_PROTECTED_SELECTOR,
+  MESSAGE_CHROME_KEYS,
   PROTECTED_SELECTOR,
   TRANSLATABLE_ATTRIBUTES,
+  buildEditorPlaceholderCss,
   missingKey,
+  normalizeKey,
   translateValue,
 } from "./translate.js";
 
@@ -50,6 +53,7 @@ export class Translator {
   private collectMissing: boolean;
   private enabled = false;
   private observer: MutationObserver | null = null;
+  private placeholderStyle: HTMLStyleElement | null = null;
 
   /** Что мы записали сами: защита от повторной обработки и от циклов. */
   private readonly writtenText = new WeakMap<Text, string>();
@@ -105,6 +109,7 @@ export class Translator {
   start(): void {
     if (this.enabled) return;
     this.enabled = true;
+    this.mountPlaceholderStyles();
     this.translateSubtree(this.root);
     this.flushMissingSoon();
 
@@ -189,19 +194,32 @@ export class Translator {
     const element = node as Element;
     // Слабая граница: внутри поля ввода ещё есть что переводить (подсказки),
     // а его содержимое отсечёт проверка каждого текстового узла.
-    if (element.closest(ATTRIBUTE_PROTECTED_SELECTOR) !== null) return;
+    if (element.closest(ATTRIBUTE_PROTECTED_SELECTOR) !== null) {
+      if (element.closest("[data-message-column]") !== null) {
+        this.translateMessageChrome(element);
+      }
+      return;
+    }
 
     this.translateAttributes(element);
 
+    const messageColumns: Element[] = [];
     const walker = element.ownerDocument.createTreeWalker(
       element,
       NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
       {
-        acceptNode: (candidate: Node) =>
-          candidate.nodeType === Node.ELEMENT_NODE &&
-          (candidate as Element).matches(ATTRIBUTE_PROTECTED_SELECTOR)
-            ? NodeFilter.FILTER_REJECT
-            : NodeFilter.FILTER_ACCEPT,
+        acceptNode: (candidate: Node) => {
+          if (
+            candidate.nodeType === Node.ELEMENT_NODE &&
+            (candidate as Element).matches(ATTRIBUTE_PROTECTED_SELECTOR)
+          ) {
+            if ((candidate as Element).matches("[data-message-column]")) {
+              messageColumns.push(candidate as Element);
+            }
+            return NodeFilter.FILTER_REJECT;
+          }
+          return NodeFilter.FILTER_ACCEPT;
+        },
       },
     );
 
@@ -214,13 +232,46 @@ export class Translator {
       }
       current = walker.nextNode();
     }
+
+    for (const column of messageColumns) {
+      this.translateMessageChrome(column);
+    }
+  }
+
+  private isMessageChromeBadge(element: Element): boolean {
+    if (element.tagName !== "SPAN") return false;
+    if (element.closest("[data-markdown-preview]") !== null) return false;
+    if (element.closest("[data-message-column]") === null) return false;
+    if (!element.classList.contains("text-muted-foreground")) return false;
+    return element.querySelector("svg") !== null;
+  }
+
+  private translateMessageChrome(scope: Element): void {
+    const candidates = scope.matches("span.text-muted-foreground")
+      ? [scope]
+      : scope.querySelectorAll("span.text-muted-foreground");
+    for (const badge of candidates) {
+      if (!this.isMessageChromeBadge(badge)) continue;
+      for (const child of badge.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) {
+          this.translateTextNode(child as Text);
+        }
+      }
+    }
   }
 
   private translateTextNode(node: Text): void {
     // Уже наша строка и с тех пор не менялась — работы нет.
     if (this.writtenText.get(node) === node.data) return;
     if (node.parentElement === null) return;
-    if (node.parentElement.closest(PROTECTED_SELECTOR) !== null) return;
+    if (node.parentElement.closest(PROTECTED_SELECTOR) !== null) {
+      if (
+        !this.isMessageChromeBadge(node.parentElement) ||
+        !MESSAGE_CHROME_KEYS.has(normalizeKey(node.data))
+      ) {
+        return;
+      }
+    }
 
     const next = translateValue(this.dictionary, node.data);
     if (next === null) {
@@ -273,6 +324,7 @@ export class Translator {
 
   /** Возвращает оригинальные подписи всем узлам, которые мы меняли. */
   revert(): void {
+    this.unmountPlaceholderStyles();
     for (const node of this.touchedText) {
       const original = this.originalText.get(node);
       if (original === undefined) continue;
@@ -298,6 +350,27 @@ export class Translator {
       this.writtenAttributes.delete(element);
     }
     this.touchedAttributes.clear();
+  }
+
+  private mountPlaceholderStyles(): void {
+    const doc = this.root.ownerDocument;
+    if (!doc?.head) return;
+    const css = buildEditorPlaceholderCss(this.dictionary);
+    if (css.length === 0) return;
+    if (this.placeholderStyle === null) {
+      const style = doc.createElement("style");
+      style.setAttribute("data-bb-ru-placeholders", "");
+      this.placeholderStyle = style;
+    }
+    this.placeholderStyle.textContent = css;
+    if (!this.placeholderStyle.isConnected) {
+      doc.head.append(this.placeholderStyle);
+    }
+  }
+
+  private unmountPlaceholderStyles(): void {
+    this.placeholderStyle?.remove();
+    this.placeholderStyle = null;
   }
 
   /** Непереведённые строки, самые частые первыми. */

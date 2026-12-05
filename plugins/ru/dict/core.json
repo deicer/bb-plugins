@@ -1600,6 +1600,14 @@
     "ru": "Вопрос для тебя"
   },
   {
+    "en": "Queue a message for when the host reconnects",
+    "ru": "Поставить сообщение в очередь до переподключения хоста"
+  },
+  {
+    "en": "Queue for when the host is back",
+    "ru": "В очередь до возврата хоста"
+  },
+  {
     "en": "Queued — goes to the agent with your next message",
     "ru": "В очереди — уйдёт агенту со следующим сообщением"
   },
@@ -1834,6 +1842,18 @@
   {
     "en": "Starting…",
     "ru": "Запуск…"
+  },
+  {
+    "en": "Steer",
+    "ru": "Направление"
+  },
+  {
+    "en": "Steer failed",
+    "ru": "Не удалось направить"
+  },
+  {
+    "en": "Steer pending",
+    "ru": "Ожидает направления"
   },
   {
     "en": "Stop",

@@ -86,6 +86,63 @@ export const TRANSLATABLE_ATTRIBUTES = [
 ] as const;
 
 /**
+ * Служебные метки статуса bb, которые рендерятся внутри `[data-message-column]`
+ * над пузырём сообщения пользователя (например, бейдж `↪ Steer`). Переводятся
+ * только внутри узнаваемого служебного бейджа с иконкой, не затрагивая текст
+ * самих сообщений.
+ */
+export const MESSAGE_CHROME_KEYS = new Set<string>([
+  "Steer",
+  "Steer pending",
+  "Steer failed",
+]);
+
+/**
+ * Подсказки пустого редактора промпта (Tiptap/ProseMirror), которые bb рисует
+ * через CSS `content: attr(data-placeholder)` на `p.is-editor-empty:first-child::before`.
+ * Переводим их чистым CSS-правилом без изменения атрибутов внутри `.ProseMirror`,
+ * чтобы не вызывать цикл перерисовки Tiptap.
+ */
+export const EDITOR_PLACEHOLDER_KEYS: readonly string[] = [
+  "Ask anything.",
+  "Ask anything. @ to mention files, folders, or sections",
+  "Ask anything. @ to mention files or folders",
+  "Ask for a follow-up. @ to mention files, folders, sections, or threads",
+  "Setting up workspace...",
+  "Starting thread...",
+  "Queue a message to run after the stop",
+  "Queue a message for when the host reconnects",
+  "Retry by sending a follow-up message",
+  "Setting up...",
+  "Starting...",
+  "Queue for after the stop",
+  "Queue for when the host is back",
+  "Ask a follow-up",
+  "Send a follow-up",
+];
+
+function escapeCssString(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\A ");
+}
+
+export function buildEditorPlaceholderCss(
+  dictionary: Readonly<Record<string, string>>,
+): string {
+  const rules: string[] = [];
+  for (const key of EDITOR_PLACEHOLDER_KEYS) {
+    const translated = translateValue(dictionary, key);
+    if (translated === null) continue;
+    const escapedKey = escapeCssString(key);
+    const escapedRu = escapeCssString(translated);
+    rules.push(
+      `[data-promptbox]:not([data-promptbox-collapsed]) [data-promptbox-editor-content] .ProseMirror p.is-editor-empty:first-child[data-placeholder="${escapedKey}"]::before,` +
+        `:is(.ProseMirror,.tiptap) p.is-editor-empty:first-child[data-placeholder="${escapedKey}"]::before{content:"${escapedRu}"}`,
+    );
+  }
+  return rules.join("\n");
+}
+
+/**
  * Строки длиннее этого — почти наверняка не подпись интерфейса.
  *
  * Потолок высокий сознательно: страницы настроек состоят из описаний вроде

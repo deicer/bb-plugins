@@ -2190,6 +2190,7 @@ export const DICTIONARY: Readonly<Record<string, string>> = {
   "Question for you": "Вопрос для тебя",
   "Questions": "Вопросы",
   "Queue": "Очередь",
+  "Queue a message for when the host reconnects": "Поставить сообщение в очередь до переподключения хоста",
   "Queue a message to run after the stop": "Поставить сообщение в очередь на запуск после остановки",
   "Queue follow-up (Enter)": "В очередь уточнения (Enter)",
   "Queue follow-up (Enter), Ctrl + Enter to steer": "В очередь (Enter), Ctrl + Enter для направления",
@@ -2197,6 +2198,7 @@ export const DICTIONARY: Readonly<Record<string, string>> = {
   "Queue follow-up (Enter), ⌘ Enter to steer": "В очередь (Enter), ⌘ Enter для направления",
   "Queue for after the stop": "В очередь после остановки",
   "Queue for after the stop (Enter)": "В очередь после остановки (Enter)",
+  "Queue for when the host is back": "В очередь до возврата хоста",
   "Queued": "В очереди",
   "Queued message not found": "Сообщение в очереди не найдено",
   "Queued messages": "Сообщения в очереди",
@@ -2763,7 +2765,10 @@ export const DICTIONARY: Readonly<Record<string, string>> = {
   "Status": "Статус",
   "Status unavailable": "Статус недоступен",
   "Stay in the loop.": "Будь в курсе.",
+  "Steer": "Направление",
   "Steer current run (Enter)": "Направить текущий запуск (Enter)",
+  "Steer failed": "Не удалось направить",
+  "Steer pending": "Ожидает направления",
   "Steer running threads on Enter": "Отправлять инструкции выполняющимся тредам по Enter",
   "Stop": "Остановить",
   "Stop agents that have been idle this long to free memory. Threads keep their history and pick up on your next message. Checked every 5 minutes.": "Останавливать агентов, простаивающих дольше этого срока, для освобождения памяти. Треды сохраняют историю и продолжаются с твоего следующего сообщения. Проверка каждые 5 минут.",
@@ -3392,4 +3397,4 @@ export const DICTIONARY: Readonly<Record<string, string>> = {
   "🧠 Extended": "🧠 Расширенное",
 };
 
-export const DICTIONARY_SIZE = 3386;
+export const DICTIONARY_SIZE = 3391;
