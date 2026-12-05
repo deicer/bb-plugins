@@ -138,6 +138,7 @@ export const DICTIONARY: Readonly<Record<string, string>> = {
   "About": "О программе",
   "Above the selected machine's permission limit. Change it in Settings → Machines.": "Превышает лимит прав выбранной машины. Измени его в «Настройки» → «Машины».",
   "Accept Edits": "Принятие правок",
+  "Accept edits": "Принятие правок",
   "Accessing bb from your phone": "Доступ к bb с телефона",
   "Account Pooler [Experimental]": "Пул аккаунтов [Экспериментально]",
   "Accounts and usage.": "Аккаунты и расход.",
@@ -240,6 +241,8 @@ export const DICTIONARY: Readonly<Record<string, string>> = {
   "Applies edits inside the workspace automatically. Anything beyond the workspace asks you first.": "Применяет правки внутри рабочего пространства автоматически. Для действий вне его спрашивает подтверждение.",
   "Applies to file diffs in threads, the diff panel, and plugin views.": "Применяется к диффам файлов в тредах, панели диффов и представлениях плагинов.",
   "Approvals in Full Access": "Одобрения в Full Access",
+  "Approve edits and safe commands; ask before irreversible actions.": "Одобрять правки и безопасные команды; спрашивать перед необратимыми действиями.",
+  "Approve file edits in the workspace without asking.": "Одобрять правки файлов в рабочей области без запроса.",
   "Approve for me": "Одобряй за меня",
   "Approve plan": "Одобрить план",
   "Approved": "Одобрено",
@@ -259,6 +262,7 @@ export const DICTIONARY: Readonly<Record<string, string>> = {
   "Ask anything. @ to mention files or folders": "Спроси о чем угодно. Введи @ для упоминания файлов или папок",
   "Ask anything. @ to mention files, folders, or sections": "Спроси о чём угодно. @ — упомянуть файлы, папки или разделы",
   "Ask before archiving a thread with unarchived child threads.": "Спрашивать перед архивированием треда с незаархивированными дочерними тредами.",
+  "Ask before edits and commands, per your permission settings.": "Спрашивать перед правками и командами согласно настройкам доступа.",
   "Ask for a follow-up. @ to mention files, folders, sections, or threads": "Задай уточняющий вопрос. @ — упомянуть файлы, папки, разделы или треды",
   "Ask which skill or flow fits your situation. A router over the skills in this repo.": "Спроси, какой навык или сценарий подходит для твоей ситуации. Это маршрутизатор по навыкам в этом репозитории.",
   "Asks once for a GitHub star after you have sent a few prompts.": "Спрашивает один раз о звезде на GitHub после нескольких отправленных промптов.",
@@ -1629,6 +1633,7 @@ export const DICTIONARY: Readonly<Record<string, string>> = {
   "Mobile apps": "Мобильные приложения",
   "Mobile bb preview: a prompt asks for a task management system, and the agent builds it as a plugin": "Мобильный предпросмотр bb: промпт запрашивает систему управления задачами, и агент создаёт её в виде плагина",
   "Mock CLI Traffic": "Подменять трафик CLI",
+  "Mode": "Режим",
   "Model": "Модель",
   "Model fallback": "Резервная модель",
   "Model lane headroom: Claude, Codex, OpenCode Go, and OpenRouter in one place.": "Запас лимитов моделей: Claude, Codex, OpenCode Go и OpenRouter в одном месте.",
@@ -2046,6 +2051,7 @@ export const DICTIONARY: Readonly<Record<string, string>> = {
   "Plan": "План",
   "Plan a huge chunk of work (more than one agent session can hold) as a shared map of decision tickets on your issue tracker, and resolve them one at a time until the way to the destination is clear.": "Планируй большой объём работы (больше, чем вмещает одна сессия агента) как общую карту тикетов с решениями в своём трекере задач и закрывай их по одному, пока путь к цели не станет ясен.",
   "Plan and track work in BB, delegate tasks to agents, and keep task context connected to worker threads.": "Планирует и отслеживает работу в BB, раздаёт задачи агентам и держит контекст задачи связанным с рабочими тредами.",
+  "Plan carefully before executing a task.": "Тщательно составлять план перед выполнением задачи.",
   "Plan mode controls": "Управление режимом плана",
   "Plan ready for review": "План готов к проверке",
   "Plans, mockups, and files you open will show up here.": "Здесь появятся планы, макеты и открытые файлы.",
@@ -3397,4 +3403,4 @@ export const DICTIONARY: Readonly<Record<string, string>> = {
   "🧠 Extended": "🧠 Расширенное",
 };
 
-export const DICTIONARY_SIZE = 3391;
+export const DICTIONARY_SIZE = 3397;
