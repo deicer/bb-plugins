@@ -87,6 +87,21 @@ describe("translateValue", () => {
     expect(translateValue(DICT, "Installed on 2 of 3 machines")).toBe(
       "Установлено на 2 из 3 машин",
     );
+    expect(translateValue(DICT, "Copy branch name: split")).toBe(
+      "Копировать имя ветки: split",
+    );
+    expect(translateValue(DICT, "Copy plugin path: /tmp/ru")).toBe(
+      "Копировать путь плагина: /tmp/ru",
+    );
+    expect(translateValue(DICT, "Copy skill path: /tmp/skill")).toBe(
+      "Копировать путь навыка: /tmp/skill",
+    );
+    expect(translateValue(DICT, "Empty branch: main")).toBe(
+      "Пустая ветка: main",
+    );
+    expect(translateValue(DICT, "Detached HEAD: 1a2b3c4")).toBe(
+      "Отсоединённый HEAD: 1a2b3c4",
+    );
     expect(translateValue(DICT, "to see available devices.")).toBe(
       "чтобы увидеть доступные устройства.",
     );

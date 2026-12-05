@@ -202,6 +202,11 @@ const DYNAMIC_UI_PATTERNS: readonly [RegExp, (match: RegExpExecArray) => string]
     /^Installed on (\d+) of (\d+) machines$/,
     (match) => `Установлено на ${match[1]} из ${match[2]} машин`,
   ],
+  [/^Copy branch name: (.+)$/, (match) => `Копировать имя ветки: ${match[1]}`],
+  [/^Copy plugin path: (.+)$/, (match) => `Копировать путь плагина: ${match[1]}`],
+  [/^Copy skill path: (.+)$/, (match) => `Копировать путь навыка: ${match[1]}`],
+  [/^Empty branch: (.+)$/, (match) => `Пустая ветка: ${match[1]}`],
+  [/^Detached HEAD: ([0-9a-f]{6,40})$/i, (match) => `Отсоединённый HEAD: ${match[1]}`],
   [/^to see available devices\.$/, () => "чтобы увидеть доступные устройства."],
 ];
 
