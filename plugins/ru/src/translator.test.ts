@@ -301,19 +301,63 @@ describe("переписка защищена на обеих сборках bb"
 });
 
 describe("редактор промпта", () => {
-  it("не трогает внутренние узлы Tiptap, чтобы не устроить пинг-понг", () => {
+  it("не трогает внутренние узлы Tiptap, но переводит его подсказки через CSS", () => {
     html(
       `<div class="tiptap ProseMirror" contenteditable="true" aria-label="Search files">` +
-        `<p data-placeholder="Send" class="is-editor-empty"><br /></p>` +
+        `<p data-placeholder="Ask for a follow-up. @ to mention files, folders, sections, or threads" class="is-editor-empty"><br /></p>` +
         `</div>`,
     );
-    start();
+    const instance = start({
+      dictionary: {
+        ...DICT,
+        "Ask for a follow-up. @ to mention files, folders, sections, or threads":
+          "Задай уточняющий вопрос. @ — упомянуть файлы, папки, разделы или треды",
+      },
+    });
     // Атрибуты самого редактора переводим…
     expect(root.querySelector(".ProseMirror")?.getAttribute("aria-label")).toBe(
       "Поиск файлов",
     );
-    // …а его внутреннее оформление оставляем ProseMirror.
-    expect(root.querySelector("p")?.getAttribute("data-placeholder")).toBe("Send");
+    // …а его внутренний data-placeholder оставляем нетронутым (без пинг-понга ProseMirror)…
+    expect(root.querySelector("p")?.getAttribute("data-placeholder")).toBe(
+      "Ask for a follow-up. @ to mention files, folders, sections, or threads",
+    );
+    // …подменяя видимый псевдоэлемент ::before через <style> в head.
+    const style = document.head.querySelector("style[data-bb-ru-placeholders]");
+    expect(style?.textContent).toContain(
+      'content:"Задай уточняющий вопрос. @ — упомянуть файлы, папки, разделы или треды"',
+    );
+
+    instance.stop();
+    translator = null;
+    expect(document.head.querySelector("style[data-bb-ru-placeholders]")).toBeNull();
+  });
+});
+
+describe("служебный бейдж Steer над сообщением", () => {
+  it("переводит бейдж Steer внутри data-message-column, не трогая текст пользователя", () => {
+    html(
+      `<div class="w-full" data-message-column="">` +
+        `<div class="group/message ml-auto flex w-fit max-w-[70%] flex-col items-end">` +
+        `<div class="mb-1 flex items-center justify-end gap-2">` +
+        `<span class="shrink-0 whitespace-nowrap text-xs leading-none text-muted-foreground"><svg></svg>Steer</span>` +
+        `</div>` +
+        `<div class="rounded-xl"><p>Steer</p></div>` +
+        `</div>` +
+        `</div>`,
+    );
+    const instance = start({ dictionary: DICTIONARY });
+    expect(root.querySelector("span.text-muted-foreground")?.textContent).toBe(
+      "Направление",
+    );
+    // Текст сообщения пользователя остаётся неприкосновенным, даже если он равен «Steer».
+    expect(root.querySelector("p")?.textContent).toBe("Steer");
+
+    instance.stop();
+    translator = null;
+    expect(root.querySelector("span.text-muted-foreground")?.textContent).toBe(
+      "Steer",
+    );
   });
 });
 

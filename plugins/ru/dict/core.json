@@ -412,6 +412,18 @@
     "ru": "Лимиты расхода агентов"
   },
   {
+    "en": "Accept edits",
+    "ru": "Принятие правок"
+  },
+  {
+    "en": "Approve edits and safe commands; ask before irreversible actions.",
+    "ru": "Одобрять правки и безопасные команды; спрашивать перед необратимыми действиями."
+  },
+  {
+    "en": "Approve file edits in the workspace without asking.",
+    "ru": "Одобрять правки файлов в рабочей области без запроса."
+  },
+  {
     "en": "Archive",
     "ru": "В архив"
   },
@@ -430,6 +442,10 @@
   {
     "en": "Ask anything. @ to mention files, folders, or sections",
     "ru": "Спроси о чём угодно. @ — упомянуть файлы, папки или разделы"
+  },
+  {
+    "en": "Ask before edits and commands, per your permission settings.",
+    "ru": "Спрашивать перед правками и командами согласно настройкам доступа."
   },
   {
     "en": "Ask for a follow-up. @ to mention files, folders, sections, or threads",
@@ -1272,6 +1288,10 @@
     "ru": "Подменять трафик CLI"
   },
   {
+    "en": "Mode",
+    "ru": "Режим"
+  },
+  {
     "en": "Model",
     "ru": "Модель"
   },
@@ -1536,6 +1556,10 @@
     "ru": "Планирует и отслеживает работу в BB, раздаёт задачи агентам и держит контекст задачи связанным с рабочими тредами."
   },
   {
+    "en": "Plan carefully before executing a task.",
+    "ru": "Тщательно составлять план перед выполнением задачи."
+  },
+  {
     "en": "Plugin",
     "ru": "Плагин"
   },
@@ -1598,6 +1622,14 @@
   {
     "en": "Question for you",
     "ru": "Вопрос для тебя"
+  },
+  {
+    "en": "Queue a message for when the host reconnects",
+    "ru": "Поставить сообщение в очередь до переподключения хоста"
+  },
+  {
+    "en": "Queue for when the host is back",
+    "ru": "В очередь до возврата хоста"
   },
   {
     "en": "Queued — goes to the agent with your next message",
@@ -1834,6 +1866,18 @@
   {
     "en": "Starting…",
     "ru": "Запуск…"
+  },
+  {
+    "en": "Steer",
+    "ru": "Направление"
+  },
+  {
+    "en": "Steer failed",
+    "ru": "Не удалось направить"
+  },
+  {
+    "en": "Steer pending",
+    "ru": "Ожидает направления"
   },
   {
     "en": "Stop",
