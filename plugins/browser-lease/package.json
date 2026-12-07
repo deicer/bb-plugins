@@ -1,0 +1,38 @@
+{
+  "name": "bb-plugin-browser-lease",
+  "version": "0.1.0",
+  "type": "module",
+  "keywords": [
+    "bb-plugin"
+  ],
+  "engines": {
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.216"
+  },
+  "bb": {
+    "name": "Browser Lease",
+    "description": "Hold a durable control lease on an authenticated BB desktop browser tab across turns and threads.",
+    "branding": {
+      "icon": "Zap"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "bbMarketplace": {},
+  "dependencies": {
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.216",
+    "@radix-ui/react-select": "^2.4.2",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.3.1",
+    "@types/react-dom": "^19.3.1",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "react": "^19.3.1",
+    "sonner": "^1.7.4",
+    "tailwind-merge": "^3.7.3",
+    "typescript": "^5.7.0"
+  }
+}

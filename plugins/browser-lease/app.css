@@ -1,0 +1,7 @@
+/*
+ * No `@import "tailwindcss"` here: the host's plugin build already generates
+ * every utility class found in this plugin's sources (Tailwind scans the
+ * plugin root) and appends this file to that output. A Tailwind import would
+ * make esbuild resolve a package the plugin does not depend on, so the only
+ * CSS that belongs here is what utilities cannot express.
+ */
