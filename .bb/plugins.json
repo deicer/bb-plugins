@@ -11,6 +11,7 @@
     { "name": "antigravity-quota", "source": "./plugins/antigravity-quota" },
     { "name": "ru", "source": "./plugins/ru" },
     { "name": "rail-folders", "source": "./plugins/rail-folders" },
-    { "name": "browser-lease", "source": "./plugins/browser-lease" }
+    { "name": "browser-lease", "source": "./plugins/browser-lease" },
+    { "name": "auto-continue", "source": "./plugins/auto-continue" }
   ]
 }
