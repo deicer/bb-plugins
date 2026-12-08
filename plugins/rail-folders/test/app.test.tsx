@@ -252,7 +252,7 @@ describe("rail layout", () => {
   });
 
   it("draws a folder as an icon only, with the name in the label and tooltip", async () => {
-    const slot = mount({
+    mount({
       state: createFolder(EMPTY_RAIL_STATE, {
         id: "folder_icon_only",
         name: "Работа",
@@ -262,8 +262,91 @@ describe("rail layout", () => {
     const folderButton = await screen.findByRole("button", { name: "Работа" });
 
     expect(folderButton.textContent).not.toContain("Работа");
-    expect(folderButton.getAttribute("title")).toBe("Работа");
     expect(folderButton.getAttribute("aria-label")).toBe("Работа");
+
+    fireEvent.pointerEnter(folderButton, { pointerType: "mouse" });
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toBe("Работа");
+    fireEvent.pointerLeave(folderButton);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("shows hover tooltips on rail plugin items, Home, and More buttons", async () => {
+    mount({ items: [NEW_THREAD, PANEL_A] });
+
+    const pluginButton = screen.getByRole("button", {
+      name: new RegExp(`^${PANEL_A.label}`),
+    });
+    fireEvent.pointerEnter(pluginButton, { pointerType: "mouse" });
+    const pluginTooltip = await screen.findByRole("tooltip");
+    expect(pluginTooltip.textContent).toContain(PANEL_A.label);
+    fireEvent.pointerLeave(pluginButton);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    const newThreadButton = screen.getByRole("button", {
+      name: NEW_THREAD.label,
+    });
+    fireEvent.pointerEnter(newThreadButton, { pointerType: "mouse" });
+    const newThreadTooltip = await screen.findByRole("tooltip");
+    expect(newThreadTooltip.querySelector("span")?.textContent).toBe(
+      NEW_THREAD.label,
+    );
+    expect(newThreadTooltip.textContent).toContain(`(${NEW_THREAD.shortcut!.label})`);
+    fireEvent.pointerLeave(newThreadButton);
+
+    const homeButton = screen.getByRole("button", { name: "Домой" });
+    fireEvent.pointerEnter(homeButton, { pointerType: "mouse" });
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Домой");
+    fireEvent.pointerLeave(homeButton);
+
+    const moreButton = screen.getByRole("button", { name: "Ещё" });
+    fireEvent.pointerEnter(moreButton, { pointerType: "mouse" });
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Ещё");
+    fireEvent.pointerLeave(moreButton);
+  });
+
+  it("lets the user turn hover tooltips off in the rail customize dialog", async () => {
+    let currentState: RailFoldersState = EMPTY_RAIL_STATE;
+    const slot = mount({
+      items: [NEW_THREAD, PANEL_A],
+      rpc: {
+        rail_state: () => ({ state: currentState }),
+        rail_set_tooltips: (input) => {
+          const { showTooltips } = input as { showTooltips: boolean };
+          currentState = showTooltips
+            ? { folders: currentState.folders, order: currentState.order }
+            : {
+                folders: currentState.folders,
+                order: currentState.order,
+                showTooltips: false,
+              };
+          return { state: currentState };
+        },
+      },
+    });
+
+    fireEvent.click(slot.getByRole("button", { name: "Ещё" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: /Настроить рейл/ }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    const checkbox = within(dialog).getByRole("checkbox", {
+      name: /Подсказки при наведении/,
+    }) as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+
+    fireEvent.click(checkbox);
+    expect(rpcCalls(slot, "rail_set_tooltips")).toHaveLength(1);
+    expect(rpcCalls(slot, "rail_set_tooltips")[0]?.input).toEqual({
+      showTooltips: false,
+    });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Готово" }));
+
+    const homeButton = screen.getByRole("button", { name: "Домой" });
+    fireEvent.pointerEnter(homeButton, { pointerType: "mouse" });
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("opens the plugin's rail editor from the overflow menu, not bb's", async () => {

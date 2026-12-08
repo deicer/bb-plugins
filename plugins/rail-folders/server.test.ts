@@ -372,6 +372,7 @@ describe("rail state", () => {
       "folders_set_icon",
       "project_paths",
       "rail_set_order",
+      "rail_set_tooltips",
       "rail_state",
     ]);
   });
@@ -723,6 +724,26 @@ describe("project_paths", () => {
     await expect(
       host.harness.behavior.callRpc("project_paths", { projectName: "  " }),
     ).rejects.toThrow(/validation/);
+  });
+});
+
+describe("rail_set_tooltips", () => {
+  it("persists showTooltips preference and skips no-op updates", async () => {
+    const host = await load();
+    const off = (await host.harness.behavior.callRpc("rail_set_tooltips", {
+      showTooltips: false,
+    })) as { state: { showTooltips?: boolean } };
+    expect(off.state.showTooltips).toBe(false);
+
+    const same = (await host.harness.behavior.callRpc("rail_set_tooltips", {
+      showTooltips: false,
+    })) as { state: { showTooltips?: boolean } };
+    expect(same.state.showTooltips).toBe(false);
+
+    const on = (await host.harness.behavior.callRpc("rail_set_tooltips", {
+      showTooltips: true,
+    })) as { state: { showTooltips?: boolean } };
+    expect(on.state.showTooltips).toBeUndefined();
   });
 });
 

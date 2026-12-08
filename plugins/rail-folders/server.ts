@@ -28,6 +28,7 @@ import {
   reorderItems,
   setFolderIcon,
   setRailOrder,
+  setShowTooltips,
   type RailFoldersState,
   type RailItemRef,
 } from "./lib/folders.js";
@@ -107,6 +108,10 @@ export const rpcContract = defineRpcContract({
   },
   rail_set_order: {
     input: z.object({ order: orderSchema }),
+    output: stateOutput,
+  },
+  rail_set_tooltips: {
+    input: z.object({ showTooltips: z.boolean() }),
     output: stateOutput,
   },
   project_paths: {
@@ -222,6 +227,8 @@ export default async function plugin(bb: BbPluginApi) {
       }),
     rail_set_order: ({ order }) =>
       mutate((state) => setRailOrder(state, order)),
+    rail_set_tooltips: ({ showTooltips }) =>
+      mutate((state) => setShowTooltips(state, showTooltips)),
     project_paths: async ({ projectName }) => {
       const projects = await bb.sdk.projects.list({ includePersonal: true });
       const matching = projects.filter((project) => project.name === projectName);

@@ -16,6 +16,7 @@ import {
 import { Icon } from "@/components/ui/icon";
 import {
   DEFAULT_FOLDER_ICON,
+  areRailTooltipsEnabled,
   folderById,
   moveFolder,
   moveItemInOrder,
@@ -223,6 +224,7 @@ export function RailCustomizeDialog({
   onDeleteFolder,
   onSetOrder,
   onSetVisible,
+  onSetShowTooltips,
 }: {
   open: boolean;
   onClose: () => void;
@@ -234,6 +236,7 @@ export function RailCustomizeDialog({
   onDeleteFolder: (folder: Folder) => void;
   onSetOrder: (order: string[]) => void;
   onSetVisible: (itemId: string, isVisible: boolean) => void;
+  onSetShowTooltips: (showTooltips: boolean) => void;
 }) {
   const sequence = railEditableSequence(state, items);
   const folders = sequence.filter((id) => folderById(state, id) !== null);
@@ -270,6 +273,24 @@ export function RailCustomizeDialog({
             флажком, переименование и удаление папок.
           </DialogDescription>
         </DialogHeader>
+
+        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
+          <span className="min-w-0">
+            <span className="block text-sm font-medium text-foreground">
+              Подсказки при наведении
+            </span>
+            <span className="block text-xs text-muted-foreground">
+              Показывать название плагина или папки при наведении на иконку рейла.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            className="size-4 shrink-0 cursor-pointer accent-foreground"
+            checked={areRailTooltipsEnabled(state)}
+            disabled={!isLoaded}
+            onChange={(event) => onSetShowTooltips(event.target.checked)}
+          />
+        </label>
 
         <section
           aria-labelledby="rail-customize-order"

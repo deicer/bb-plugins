@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { useRailFolders } from "@/hooks/useRailFolders";
 import {
   DEFAULT_FOLDER_ICON,
+  areRailTooltipsEnabled,
   moveFolder,
   orderedFolders,
   railEditableSequence,
@@ -231,6 +232,28 @@ export function RailFoldersSettings() {
           {error}
         </p>
       )}
+
+      <label className="flex cursor-pointer items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
+        <span className="min-w-0">
+          <span className="block text-sm font-medium text-foreground">
+            Подсказки при наведении
+          </span>
+          <span className="block text-xs text-muted-foreground">
+            Показывать название плагина или папки при наведении на иконку рейла.
+          </span>
+        </span>
+        <input
+          type="checkbox"
+          className="size-4 shrink-0 cursor-pointer accent-foreground"
+          checked={areRailTooltipsEnabled(state)}
+          disabled={!isLoaded}
+          onChange={(event) => {
+            void mutate("rail_set_tooltips", {
+              showTooltips: event.target.checked,
+            });
+          }}
+        />
+      </label>
 
       <form onSubmit={create} className="flex flex-wrap items-center gap-2">
         <Input

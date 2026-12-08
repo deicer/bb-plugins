@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { DragEvent } from "react";
+import type { DragEvent, FocusEvent, PointerEvent } from "react";
 import {
   experimental_SidebarNavigationIcon,
   experimental_useSidebarNavigation,
@@ -31,6 +31,7 @@ import {
   RAIL_ITEM_DRAG_MIME,
   RAIL_MEMBER_DRAG_MIME,
   applyVisibleOrder,
+  areRailTooltipsEnabled,
   folderById,
   folderMembers,
   folderOfItem,
@@ -56,6 +57,7 @@ import {
   railItemLabel,
   targetForClick,
 } from "./RailMenuRow";
+import { useRailTooltip } from "./RailTooltip";
 
 const RAIL_BUTTON_CLASS =
   "relative size-8 shrink-0 rounded-md data-[active]:bg-state-active data-[active]:text-foreground";
@@ -79,27 +81,32 @@ function carriesFolderMember(dataTransfer: DataTransfer): boolean {
 // which JSX would read as an intrinsic element, so it needs an alias.
 const SidebarNavigationIcon = experimental_SidebarNavigationIcon;
 
-function HomeButton() {
+function HomeButton({ showTooltips }: { showTooltips: boolean }) {
   const { isHomeActive, actions } = experimental_useSidebarNavigation();
+  const { triggerProps, tooltip } = useRailTooltip("Домой", !showTooltips);
   return (
-    <button
-      type="button"
-      aria-label="Домой"
-      aria-current={isHomeActive ? "page" : undefined}
-      data-active={isHomeActive ? "" : undefined}
-      data-rail-entry="home"
-      onClick={(event) =>
-        actions.goHome({
-          target: event.metaKey || event.ctrlKey ? "tab" : "current",
-        })
-      }
-      className={cn(
-        buttonVariants({ variant: "ghost", size: "icon" }),
-        RAIL_BUTTON_CLASS,
-      )}
-    >
-      <Icon name="House" fallback="Home" className="size-4" aria-hidden="true" />
-    </button>
+    <>
+      <button
+        type="button"
+        aria-label="Домой"
+        aria-current={isHomeActive ? "page" : undefined}
+        data-active={isHomeActive ? "" : undefined}
+        data-rail-entry="home"
+        {...triggerProps}
+        onClick={(event) =>
+          actions.goHome({
+            target: event.metaKey || event.ctrlKey ? "tab" : "current",
+          })
+        }
+        className={cn(
+          buttonVariants({ variant: "ghost", size: "icon" }),
+          RAIL_BUTTON_CLASS,
+        )}
+      >
+        <Icon name="House" fallback="Home" className="size-4" aria-hidden="true" />
+      </button>
+      {tooltip}
+    </>
   );
 }
 
@@ -107,29 +114,34 @@ function MoreItemsButton({
   items,
   activeItemId,
   showShortcut,
+  showTooltips,
   menu,
   onCustomize,
 }: {
   items: readonly ExperimentalSidebarNavigationItem[];
   activeItemId: string | null;
   showShortcut: boolean;
+  showTooltips: boolean;
   menu: ItemMenuActions;
   onCustomize: () => void;
 }) {
   const { actions } = experimental_useSidebarNavigation();
   const [open, setOpen] = useState(false);
+  const { triggerProps, tooltip } = useRailTooltip("Ещё", open || !showTooltips);
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          aria-label="Ещё"
-          className={cn(
-            buttonVariants({ variant: "ghost", size: "icon" }),
-            RAIL_BUTTON_CLASS,
-          )}
-        >
+    <>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            aria-label="Ещё"
+            {...triggerProps}
+            className={cn(
+              buttonVariants({ variant: "ghost", size: "icon" }),
+              RAIL_BUTTON_CLASS,
+            )}
+          >
           <Icon
             name="MoreHorizontal"
             fallback="MoreHorizontal"
@@ -183,6 +195,8 @@ function MoreItemsButton({
         </button>
       </PopoverContent>
     </Popover>
+      {tooltip}
+    </>
   );
 }
 
@@ -191,6 +205,7 @@ function FolderButton({
   members,
   activeItemId,
   showShortcut,
+  showTooltips,
   actions,
   menu,
   onRename,
@@ -203,6 +218,7 @@ function FolderButton({
   members: readonly ExperimentalSidebarNavigationItem[];
   activeItemId: string | null;
   showShortcut: boolean;
+  showTooltips: boolean;
   actions: ExperimentalSidebarNavigationActions;
   menu: ItemMenuActions;
   onRename: (folder: Folder) => void;
@@ -219,6 +235,10 @@ function FolderButton({
   const [dropActive, setDropActive] = useState(false);
   const [folderDrop, setFolderDrop] = useState<InsertionSide | null>(null);
   const [dragging, setDragging] = useState(false);
+  const { triggerProps, tooltip } = useRailTooltip(
+    folder.name,
+    open || dragging || !showTooltips,
+  );
   const badgeLabels = members.flatMap((member) =>
     member.badge === null ? [] : [member.badge.label],
   );
@@ -293,11 +313,11 @@ function FolderButton({
               <button
                 type="button"
                 aria-label={label}
-                title={folder.name}
                 aria-current={isActive ? "true" : undefined}
                 data-active={isActive ? "" : undefined}
                 data-rail-entry={`folder:${folder.id}`}
                 data-drop-active={dropActive ? "" : undefined}
+                {...triggerProps}
                 onDragOver={(event) => {
                   if (carriesRailFolder(event.dataTransfer)) {
                     event.preventDefault();
@@ -417,6 +437,7 @@ function FolderButton({
           )}
         </div>
       </PopoverContent>
+      {tooltip}
     </Popover>
   );
 }
@@ -425,6 +446,7 @@ function RailItemButton({
   item,
   isActive,
   showShortcut,
+  showTooltips,
   actions,
   menu,
   onPlaceFolder,
@@ -432,6 +454,7 @@ function RailItemButton({
   item: ExperimentalSidebarNavigationItem;
   isActive: boolean;
   showShortcut: boolean;
+  showTooltips: boolean;
   actions: ExperimentalSidebarNavigationActions;
   menu: ItemMenuActions;
   onPlaceFolder: (
@@ -445,6 +468,27 @@ function RailItemButton({
   const [folderDrop, setFolderDrop] = useState<InsertionSide | null>(null);
   const unavailable = item.isDisabled || item.isLoading;
   const label = railItemLabel(item);
+  const { triggerProps, tooltip } = useRailTooltip(item.label, {
+    suppressed: dragging || !showTooltips,
+    badge: item.badge && item.badge.label !== "" ? item.badge.label : null,
+    shortcut: item.shortcut?.label ?? null,
+  });
+  const splitProps = split.splitProps as Record<string, unknown>;
+  const splitOnPointerDown = splitProps.onPointerDown as
+    | ((event: PointerEvent<HTMLButtonElement>) => void)
+    | undefined;
+  const splitOnPointerEnter = splitProps.onPointerEnter as
+    | ((event: PointerEvent<HTMLButtonElement>) => void)
+    | undefined;
+  const splitOnPointerLeave = splitProps.onPointerLeave as
+    | ((event: PointerEvent<HTMLButtonElement>) => void)
+    | undefined;
+  const splitOnFocus = splitProps.onFocus as
+    | ((event: FocusEvent<HTMLButtonElement>) => void)
+    | undefined;
+  const splitOnBlur = splitProps.onBlur as
+    | ((event: FocusEvent<HTMLButtonElement>) => void)
+    | undefined;
 
   return (
     // The wrapper owns the native drag so the button keeps the split gesture.
@@ -517,6 +561,27 @@ function RailItemButton({
             disabled={unavailable}
             data-active={isActive ? "" : undefined}
             {...split.splitProps}
+            aria-describedby={triggerProps["aria-describedby"]}
+            onPointerEnter={(event) => {
+              splitOnPointerEnter?.(event);
+              triggerProps.onPointerEnter(event);
+            }}
+            onPointerLeave={(event) => {
+              splitOnPointerLeave?.(event);
+              triggerProps.onPointerLeave();
+            }}
+            onPointerDown={(event) => {
+              triggerProps.onPointerDown();
+              splitOnPointerDown?.(event);
+            }}
+            onFocus={(event) => {
+              splitOnFocus?.(event);
+              triggerProps.onFocus(event);
+            }}
+            onBlur={(event) => {
+              splitOnBlur?.(event);
+              triggerProps.onBlur();
+            }}
             onClick={(event) => {
               if (unavailable) return;
               actions.activate(item.id, { target: targetForClick(event) });
@@ -539,6 +604,7 @@ function RailItemButton({
         </ContextMenuTrigger>
         <ItemContextMenu item={item} actions={actions} menu={menu} />
       </ContextMenu>
+      {tooltip}
     </div>
   );
 }
@@ -557,6 +623,7 @@ export function RailFolders() {
   const [createOpen, setCreateOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [dropActive, setDropActive] = useState(false);
+  const showTooltips = areRailTooltipsEnabled(state);
 
   const itemsById = useMemo(
     () => new Map(items.map((item) => [item.id, item])),
@@ -673,7 +740,7 @@ export function RailFolders() {
             dropActive && "rounded-md bg-state-active",
           )}
         >
-          <HomeButton />
+          <HomeButton showTooltips={showTooltips} />
           <div aria-hidden="true" className="my-1 h-px w-6 shrink-0 bg-border" />
           {entries.map((entry) =>
             entry.kind === "folder" ? (
@@ -688,6 +755,7 @@ export function RailFolders() {
                   )}
                 activeItemId={activeItemId}
                 showShortcut={isShortcutModifierHeld}
+                showTooltips={showTooltips}
                 actions={actions}
                 menu={menu}
                 onRename={setRenameTarget}
@@ -702,6 +770,7 @@ export function RailFolders() {
                 item={itemsById.get(entry.itemId)!}
                 isActive={entry.itemId === activeItemId}
                 showShortcut={isShortcutModifierHeld}
+                showTooltips={showTooltips}
                 actions={actions}
                 menu={menu}
                 onPlaceFolder={placeFolder}
@@ -712,6 +781,7 @@ export function RailFolders() {
             items={hiddenItems}
             activeItemId={activeItemId}
             showShortcut={isShortcutModifierHeld}
+            showTooltips={showTooltips}
             menu={menu}
             onCustomize={() => setCustomizeOpen(true)}
           />
@@ -767,6 +837,9 @@ export function RailFolders() {
         }}
         onSetVisible={(itemId, isVisible) => {
           actions.setVisible(itemId, isVisible);
+        }}
+        onSetShowTooltips={(next) => {
+          void mutate("rail_set_tooltips", { showTooltips: next });
         }}
       />
     </>
