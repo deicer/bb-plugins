@@ -1267,6 +1267,9 @@ export class AutoContinueEngine {
         row.payload.kind === "retry";
       if (!isOurs) continue;
       const thread = await this.safeGetThread(row.threadId);
+      if (!thread || thread.archivedAt !== null || thread.deletedAt !== null) {
+        continue;
+      }
       const reason =
         row.payload.kind === "retry"
           ? (row.payload.reason ?? null)
@@ -1275,7 +1278,7 @@ export class AutoContinueEngine {
         queuedMessageId: row.id,
         threadId: row.threadId,
         threadTitle: threadDisplayTitle(thread),
-        providerId: thread?.providerId ?? null,
+        providerId: thread.providerId,
         kind: row.payload.kind === "retry" ? "retry" : "message",
         sendAt: row.sendAt,
         reason,

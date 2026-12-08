@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import {
   createFakePluginHost,
   experimental_scanPublicSdkOnly,
+  makeQueueEntry,
   makeThreadResponse,
   makeTurnFailedEvent,
 } from "@get-bb/plugin-sdk/testing";
@@ -369,6 +370,71 @@ describe("auto-continue plugin integration", () => {
     })) as { action: string };
     assert.equal(push.action, "retried");
     assert.equal(harness.inspection.sdk.callsTo("threads.retry").length, 1);
+
+    await harness.lifecycle.dispose();
+  });
+
+  it("omits archived and deleted threads from activeQueue in status", async () => {
+    const liveThread = makeThreadResponse({
+      id: "thr_live",
+      providerId: "pi",
+      status: "error",
+      title: "Live thread",
+      archivedAt: null,
+      deletedAt: null,
+    });
+    const archivedThread = makeThreadResponse({
+      id: "thr_archived",
+      providerId: "codex",
+      status: "error",
+      title: "Archived thread",
+      archivedAt: Date.now() - 60_000,
+      deletedAt: null,
+    });
+
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "auto-continue",
+      sdk: {
+        threads: {
+          get: async ({ threadId }: { threadId: string }) =>
+            threadId === liveThread.id ? liveThread : archivedThread,
+          queue: {
+            list: async () => [
+              makeQueueEntry({
+                id: "q_live",
+                threadId: liveThread.id,
+                payload: {
+                  kind: "retry",
+                  attempt: 1,
+                  retryOfTurnRequestId: "req_live",
+                  reason: "Retry live",
+                },
+              }),
+              makeQueueEntry({
+                id: "q_archived",
+                threadId: archivedThread.id,
+                payload: {
+                  kind: "retry",
+                  attempt: 1,
+                  retryOfTurnRequestId: "req_arch",
+                  reason: "Retry archived",
+                },
+              }),
+            ],
+          },
+        },
+      },
+    });
+
+    await plugin(bb);
+    const summary = (await harness.behavior.callRpc("status", null)) as {
+      activeQueue: Array<{ threadId: string }>;
+    };
+
+    assert.deepEqual(
+      summary.activeQueue.map((item) => item.threadId),
+      [liveThread.id],
+    );
 
     await harness.lifecycle.dispose();
   });
