@@ -4,6 +4,7 @@ import {
   EMPTY_RAIL_STATE,
   addItemToFolder,
   applyVisibleOrder,
+  areRailTooltipsEnabled,
   createFolder,
   deleteFolder,
   folderById,
@@ -24,6 +25,7 @@ import {
   reorderItems,
   setFolderIcon,
   setRailOrder,
+  setShowTooltips,
   singleIconIds,
 } from "./folders";
 
@@ -854,5 +856,36 @@ describe("setRailOrder", () => {
     expect(() =>
       setRailOrder(state(), ["folder_a", "folder_b", "  "]),
     ).toThrow(/blank/);
+  });
+});
+
+describe("setShowTooltips", () => {
+  it("defaults to enabled, toggles cleanly, and persists across folder/order mutations", () => {
+    expect(areRailTooltipsEnabled(EMPTY_RAIL_STATE)).toBe(true);
+    expect(setShowTooltips(EMPTY_RAIL_STATE, true)).toBe(EMPTY_RAIL_STATE);
+
+    const disabled = setShowTooltips(STATE(), false);
+    expect(areRailTooltipsEnabled(disabled)).toBe(false);
+    expect(disabled.showTooltips).toBe(false);
+    expect(setShowTooltips(disabled, false)).toBe(disabled);
+
+    const afterCreate = createFolder(disabled, {
+      id: "folder_c",
+      name: "Новые",
+      icon: "Folder",
+    });
+    expect(afterCreate.showTooltips).toBe(false);
+
+    const afterOrder = setRailOrder(afterCreate, [
+      "folder_c",
+      "folder_a",
+      "folder_b",
+    ]);
+    expect(afterOrder.showTooltips).toBe(false);
+    expect(normalizeState(afterOrder).showTooltips).toBe(false);
+
+    const reenabled = setShowTooltips(afterOrder, true);
+    expect(areRailTooltipsEnabled(reenabled)).toBe(true);
+    expect(reenabled.showTooltips).toBeUndefined();
   });
 });

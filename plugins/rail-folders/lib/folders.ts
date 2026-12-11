@@ -45,10 +45,35 @@ export type Folder = z.infer<typeof folderSchema>;
 export const railFoldersStateSchema = z.object({
   folders: z.array(folderSchema),
   order: z.array(z.string()),
+  showTooltips: z.boolean().optional(),
 });
 export type RailFoldersState = z.infer<typeof railFoldersStateSchema>;
 
 export const EMPTY_RAIL_STATE: RailFoldersState = { folders: [], order: [] };
+
+/** Tooltips on rail icons are enabled by default unless explicitly turned off. */
+export function areRailTooltipsEnabled(state: RailFoldersState): boolean {
+  return state.showTooltips !== false;
+}
+
+function preservePrefs(
+  state: RailFoldersState,
+  next: { folders: Folder[]; order: string[] },
+): RailFoldersState {
+  return state.showTooltips === false
+    ? { ...next, showTooltips: false }
+    : next;
+}
+
+export function setShowTooltips(
+  state: RailFoldersState,
+  showTooltips: boolean,
+): RailFoldersState {
+  if (areRailTooltipsEnabled(state) === showTooltips) return state;
+  return showTooltips
+    ? { folders: state.folders, order: state.order }
+    : { folders: state.folders, order: state.order, showTooltips: false };
+}
 
 /** One slot in the rail: a folder, or a single ungrouped host item. */
 export type RailEntry =
@@ -74,7 +99,11 @@ export function normalizeState(value: unknown): RailFoldersState {
   if (typeof value !== "object" || value === null) {
     return { ...EMPTY_RAIL_STATE };
   }
-  const raw = value as { folders?: unknown; order?: unknown };
+  const raw = value as {
+    folders?: unknown;
+    order?: unknown;
+    showTooltips?: unknown;
+  };
   const folders: Folder[] = [];
   const claimed = new Set<string>();
 
@@ -102,7 +131,9 @@ export function normalizeState(value: unknown): RailFoldersState {
     }
   }
 
-  return { folders, order };
+  return raw.showTooltips === false
+    ? { folders, order, showTooltips: false }
+    : { folders, order };
 }
 
 export function folderById(
@@ -129,7 +160,7 @@ function withFolders(
   state: RailFoldersState,
   folders: Folder[],
 ): RailFoldersState {
-  return { folders, order: state.order };
+  return preservePrefs(state, { folders, order: state.order });
 }
 
 /**
@@ -162,7 +193,7 @@ export function createFolder(
   }));
   folders.push({ id, name, icon, itemIds: members });
 
-  return { folders, order: [...state.order, id] };
+  return preservePrefs(state, { folders, order: [...state.order, id] });
 }
 
 export function renameFolder(
@@ -203,10 +234,10 @@ export function deleteFolder(
   folderId: string,
 ): RailFoldersState {
   if (folderById(state, folderId) === null) return state;
-  return {
+  return preservePrefs(state, {
     folders: state.folders.filter((folder) => folder.id !== folderId),
     order: state.order.filter((id) => id !== folderId),
-  };
+  });
 }
 
 export function addItemToFolder(
@@ -341,7 +372,7 @@ export function moveFolder(
   order[from] = neighbour;
   order[to] = folderId;
   if (sameOrder(order, state.order)) return state;
-  return { folders: state.folders, order };
+  return preservePrefs(state, { folders: state.folders, order });
 }
 
 /**
@@ -370,10 +401,10 @@ export function moveFolderToIndex(
   sequence.splice(to, 0, folderId);
   if (sameOrder(sequence, state.order)) return state;
 
-  return {
+  return preservePrefs(state, {
     folders: orderedFolders({ folders: state.folders, order: sequence }),
     order: sequence,
-  };
+  });
 }
 
 /** Members of `folder` that still exist as host items, in the folder's order. */
@@ -544,7 +575,7 @@ export function moveItemInOrder(
   order[to] = itemId;
 
   if (sameOrder(order, state.order)) return state;
-  return { folders: state.folders, order };
+  return preservePrefs(state, { folders: state.folders, order });
 }
 
 function sameOrder(left: readonly string[], right: readonly string[]): boolean {
@@ -581,7 +612,7 @@ export function placeInOrder(
   order.splice(target < 0 ? order.length : target, 0, id);
 
   if (sameOrder(order, state.order)) return state;
-  return { folders: state.folders, order };
+  return preservePrefs(state, { folders: state.folders, order });
 }
 
 /**
@@ -607,5 +638,5 @@ export function setRailOrder(
   }
 
   if (sameOrder(next, state.order)) return state;
-  return { folders: state.folders, order: next };
+  return preservePrefs(state, { folders: state.folders, order: next });
 }
