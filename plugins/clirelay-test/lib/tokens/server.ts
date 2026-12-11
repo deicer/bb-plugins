@@ -33,11 +33,17 @@ const EVENT_TYPES = [
 ] as const;
 /** Запрос модели хода: всегда отдельным list, чтобы не зависеть от границ страницы. */
 const MODEL_REQUEST_TYPES = ["client/turn/requested"] as const;
-const ITEM_EVENT_TYPES = ["item/started", "item/completed"] as const;
+const STEP_EVENT_TYPES = [
+  "item/started",
+  "item/completed",
+  "thread/tokenUsage/updated",
+] as const;
 /** Лимит API bb: threads.events.list отвечает HTTP 400 на limit > 100. */
 const EVENTS_PAGE_LIMIT = 100;
-/** Сколько item-событий перед usage-событием просматриваем в поисках последнего инструмента. */
-const TOOL_LOOKBACK = 10;
+/** Сколько событий перед usage-событием просматриваем в поисках границ шага (хватает на 15+ параллельных инструментов). */
+const TOOL_LOOKBACK = 40;
+/** Порог post-tool flush: в Codex usage приходит ~50 мс после `item/completed` инструментов этого же шага. */
+const POST_TOOL_USAGE_FLUSH_MS = 1_000;
 const STARTED_LOOKBACK = 20;
 /** Сколько `client/turn/requested` перед ходом просматриваем в поисках модели. */
 const REQUESTED_LOOKBACK = 20;
@@ -208,6 +214,7 @@ async function saveUsage(
   bb: BbPluginApi,
   event: UsageEventRow,
   windowStartedAt: number | null | undefined,
+  windowEndedAt: number,
   turnStartedAt: number | null,
   endedAt: number,
   execution: ExecutionInfo,
@@ -219,6 +226,7 @@ async function saveUsage(
     turnId,
     tokenUsage: event.data.tokenUsage,
     windowStartedAt,
+    windowEndedAt,
     endedAt,
     turnStartedAt,
     ...execution,
@@ -226,13 +234,14 @@ async function saveUsage(
   });
   await bb.storage.kv.set(turnKey(threadId, turnId), record);
   const kept = await pruneThread(bb.storage.kv, threadId, Date.now());
-  await writeSummary(bb, threadId, kept, event.data.tokenUsage.modelContextWindow, isActiveTurn ? (record.tokPerSec ?? null) : null);
+  await writeSummary(bb, threadId, kept, event.data.tokenUsage.modelContextWindow, isActiveTurn ? record.tokPerSec : null);
 }
 
 async function saveContextWindowUsage(
   bb: BbPluginApi,
   event: ContextWindowUsageEventRow,
   windowStartedAt: number | null | undefined,
+  windowEndedAt: number,
   turnStartedAt: number | null,
   endedAt: number,
   execution: ExecutionInfo,
@@ -264,6 +273,7 @@ async function saveContextWindowUsage(
       tokenUsage: enriched,
       usageSource: "antigravityTranscript",
       windowStartedAt,
+      windowEndedAt,
       endedAt,
       turnStartedAt,
       ...execution,
@@ -281,7 +291,7 @@ async function saveContextWindowUsage(
     });
   await bb.storage.kv.set(turnKey(threadId, turnId), record);
   const kept = await pruneThread(bb.storage.kv, threadId, Date.now());
-  await writeSummary(bb, threadId, kept, event.data.contextWindowUsage.modelContextWindow, isActiveTurn ? (record.tokPerSec ?? null) : null);
+  await writeSummary(bb, threadId, kept, event.data.contextWindowUsage.modelContextWindow, isActiveTurn ? record.tokPerSec : null);
   return true;
 }
 
@@ -332,40 +342,148 @@ async function findStartedAt(
   return null;
 }
 
-type ToolWindow =
-  /** Окно известно: начало — конец последнего инструмента или null (инструментов в ходе нет). */
-  | { known: true; startedAt: number | null }
-  /** Lookback исчерпан на айтемах того же хода: неизвестно, где начался вызов. */
-  | { known: false };
+type StepWindow = {
+  /** Начало окна последнего вызова модели; `undefined` — lookback исчерпан. */
+  windowStartedAt: number | null | undefined;
+  /** Конец окна вызова модели (<= `endedAt`). */
+  windowEndedAt: number;
+};
+
+function isAdditiveUsageStep(prev: UsageEventRow, current: UsageEventRow): boolean {
+  const prevTotal = prev.data.tokenUsage.total;
+  const curTotal = current.data.tokenUsage.total;
+  const curLast = current.data.tokenUsage.last;
+  return (
+    curTotal.totalTokens > prevTotal.totalTokens
+    && curTotal.outputTokens - prevTotal.outputTokens === curLast.outputTokens
+  );
+}
 
 /**
- * Конец последнего инструмента этого хода. `tokenUsage.last` — usage последнего
- * вызова модели, поэтому окно вызова начинается там, а не в `turn/started`
- * (иначе в знаменатель попадают все инструменты хода).
+ * Окно последнего вызова модели (`windowStartedAt..windowEndedAt`).
+ * - Для финального шага (после инструментов шли `reasoning`/`agentMessage`):
+ *   от `item/completed` последнего инструмента до `endedAt`.
+ * - Для промежуточных шагов Codex, где `thread/tokenUsage/updated` приходит
+ *   ~50 мс ПОСЛЕ `item/completed` инструментов, вызванных ЭТИМ же шагом (или
+ *   сразу после их `item/started`, пока они ещё выполняются): от конца
+ *   предыдущего шага/инструмента до `item/started` первого инструмента этого шага.
  */
-async function findToolWindow(
+async function findStepWindow(
   bb: BbPluginApi,
   threadId: string,
-  usageSeq: number,
-  turnId: string,
-): Promise<ToolWindow> {
+  usage: UsageEventRow | ContextWindowUsageEventRow,
+  turnStartedAt: number | null,
+  endedAt: number,
+): Promise<StepWindow> {
   const rows = await bb.sdk.threads.events.list({
     threadId,
-    types: ITEM_EVENT_TYPES,
-    beforeSeq: String(usageSeq),
+    types: STEP_EVENT_TYPES,
+    beforeSeq: String(usage.seq),
     order: "desc",
     limit: pageLimit(TOOL_LOOKBACK),
   });
+
+  const stepItemsDesc: ItemEventRow[] = [];
+  let prevUsageAt: number | null = null;
+  let boundaryReached = false;
+
   for (const row of rows) {
+    if (row.type === "thread/tokenUsage/updated") {
+      const parsed = usageEventRowSchema.safeParse(row);
+      if (!parsed.success) continue;
+      if (parsed.data.turnId !== usage.turnId) {
+        boundaryReached = true;
+        break;
+      }
+      const isDistinctStep =
+        stepItemsDesc.length > 0
+        || (usage.type === "thread/tokenUsage/updated" && isAdditiveUsageStep(parsed.data, usage));
+      if (!isDistinctStep) continue;
+      prevUsageAt = parsed.data.createdAt;
+      boundaryReached = true;
+      break;
+    }
     const parsed = itemEventRowSchema.safeParse(row);
     if (!parsed.success) continue;
     // Инструменты других ходов не считаются: ход кончился раньше.
-    if (parsed.data.turnId !== turnId) return { known: true, startedAt: null };
-    if (parsed.data.type !== "item/completed" || !isToolItem(parsed.data)) continue;
-    return { known: true, startedAt: parsed.data.createdAt };
+    if (parsed.data.turnId !== usage.turnId) {
+      boundaryReached = true;
+      break;
+    }
+    stepItemsDesc.push(parsed.data);
   }
-  // Страница короче lookback — перед нами все айтемы хода, инструмента в нём нет.
-  return rows.length < TOOL_LOOKBACK ? { known: true, startedAt: null } : { known: false };
+  if (!boundaryReached && rows.length < TOOL_LOOKBACK) {
+    boundaryReached = true;
+  }
+
+  const stepItems = stepItemsDesc.reverse();
+  const startedInStep = new Set<string>();
+  for (const item of stepItems) {
+    if (item.type !== "item/started" || !isToolItem(item) || item.itemId === undefined) continue;
+    if (prevUsageAt !== null && item.createdAt <= prevUsageAt) continue;
+    startedInStep.add(item.itemId);
+  }
+
+  let prefixEnd = stepItems.length;
+  let earliestEmittedStart: number | null = null;
+  let latestEmittedCompleted: number | null = null;
+  const startedInBurst = new Set<string>();
+  const completedInBurst = new Set<string>();
+
+  for (let i = stepItems.length - 1; i >= 0; i -= 1) {
+    const item = stepItems[i]!;
+    if (!isToolItem(item) || item.itemId === undefined || !startedInStep.has(item.itemId)) break;
+    prefixEnd = i;
+    if (item.type === "item/started") {
+      startedInBurst.add(item.itemId);
+      earliestEmittedStart = earliestEmittedStart === null
+        ? item.createdAt
+        : Math.min(earliestEmittedStart, item.createdAt);
+    } else {
+      completedInBurst.add(item.itemId);
+      latestEmittedCompleted = latestEmittedCompleted === null
+        ? item.createdAt
+        : Math.max(latestEmittedCompleted, item.createdAt);
+    }
+  }
+
+  const hasUncompletedEmittedTool = [...startedInBurst].some((id) => !completedInBurst.has(id));
+  const isTrailingEmittedBurst =
+    prefixEnd < stepItems.length
+    && earliestEmittedStart !== null
+    && (
+      hasUncompletedEmittedTool
+      || (latestEmittedCompleted !== null && endedAt - latestEmittedCompleted < POST_TOOL_USAGE_FLUSH_MS)
+    );
+
+  const searchEnd = isTrailingEmittedBurst ? prefixEnd : stepItems.length;
+  let lastPriorToolCompletedAt: number | null = null;
+  for (let i = searchEnd - 1; i >= 0; i -= 1) {
+    const item = stepItems[i]!;
+    if (item.type === "item/completed" && isToolItem(item)) {
+      lastPriorToolCompletedAt = item.createdAt;
+      break;
+    }
+  }
+
+  const windowStartedAt = lastPriorToolCompletedAt !== null
+    ? (prevUsageAt !== null ? Math.max(lastPriorToolCompletedAt, prevUsageAt) : lastPriorToolCompletedAt)
+    : prevUsageAt !== null
+      ? prevUsageAt
+      : boundaryReached
+        ? turnStartedAt
+        : undefined;
+
+  const windowEndedAt =
+    isTrailingEmittedBurst
+    && earliestEmittedStart !== null
+    && windowStartedAt !== undefined
+    && windowStartedAt !== null
+    && earliestEmittedStart > windowStartedAt
+      ? earliestEmittedStart
+      : endedAt;
+
+  return { windowStartedAt, windowEndedAt };
 }
 
 function isToolItem(row: ItemEventRow): boolean {
@@ -429,14 +547,13 @@ async function syncThread(
       const turnStartedAt = started.get(usage.turnId) ?? await findStartedAt(bb, threadId, usage.seq, usage.turnId);
       const isActiveTurn = !completed.has(usage.turnId);
       const endedAt = completed.get(usage.turnId) ?? usage.createdAt;
-      const toolWindow = await findToolWindow(bb, threadId, usage.seq, usage.turnId);
-      const windowStartedAt = toolWindow.known ? toolWindow.startedAt ?? turnStartedAt : undefined;
+      const { windowStartedAt, windowEndedAt } = await findStepWindow(bb, threadId, usage, turnStartedAt, endedAt);
       const execution = await executionLookup(threadId, { seq: usage.seq, startedAt: turnStartedAt });
       if (usage.type === "thread/tokenUsage/updated") {
-        await saveUsage(bb, usage, windowStartedAt, turnStartedAt, endedAt, execution, isActiveTurn);
+        await saveUsage(bb, usage, windowStartedAt, windowEndedAt, turnStartedAt, endedAt, execution, isActiveTurn);
         changed = true;
       } else {
-        const saved = await saveContextWindowUsage(bb, usage, windowStartedAt, turnStartedAt, endedAt, execution, antigravityLookup, isActiveTurn);
+        const saved = await saveContextWindowUsage(bb, usage, windowStartedAt, windowEndedAt, turnStartedAt, endedAt, execution, antigravityLookup, isActiveTurn);
         if (saved) changed = true;
       }
     }

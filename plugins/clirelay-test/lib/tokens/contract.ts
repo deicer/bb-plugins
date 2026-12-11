@@ -84,13 +84,20 @@ export const itemEventRowSchema = z.object({
   type: z.enum(["item/started", "item/completed"]),
   ...eventBaseShape,
   itemKind: z.string().min(1).optional(),
-  data: z.object({ item: z.object({ type: z.string().min(1) }).loose().optional() }).optional(),
+  itemId: z.string().min(1).optional(),
+  data: z.object({
+    item: z.object({
+      type: z.string().min(1),
+      id: z.string().min(1).optional(),
+    }).loose().optional(),
+  }).optional(),
 })
   .refine((row) => scopeTurnId(row) !== undefined, requireTurnScope)
   .transform((row) => ({
     ...row,
     turnId: scopeTurnId(row) as string,
     itemKind: row.data?.item?.type ?? row.itemKind,
+    itemId: row.data?.item?.id ?? row.itemId,
   }));
 
 /**
