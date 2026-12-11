@@ -180,7 +180,7 @@ describe("события → kv → RPC", () => {
     const startedCall = calls.find((call) => call.types?.length === 1 && call.types[0] === "turn/started");
     expect(startedCall).toMatchObject({ order: "desc", beforeSeq: "3", limit: "20" });
     const toolCall = calls.find((call) => call.types?.includes("item/completed"));
-    expect(toolCall).toMatchObject({ order: "desc", beforeSeq: "3", limit: "10" });
+    expect(toolCall).toMatchObject({ order: "desc", beforeSeq: "3", limit: "40" });
   });
 
   it("usage без turn-скоупа игнорируется, seq всё равно продвигается", async () => {
@@ -324,7 +324,7 @@ describe("события → kv → RPC", () => {
     const rows: EventRow[] = [row("turn/started", 1, 0)];
     let seq = 1;
     rows.push(row("item/completed", ++seq, 1_000, { item: { type: "commandExecution", id: "tool" } }));
-    for (let pair = 0; pair < 6; pair += 1) {
+    for (let pair = 0; pair < 21; pair += 1) {
       rows.push(row("item/started", ++seq, 2_000 + pair * 100, { item: { type: "reasoning", id: `r${pair}` } }));
       rows.push(row("item/completed", ++seq, 2_050 + pair * 100, { item: { type: "reasoning", id: `r${pair}` } }));
     }
@@ -775,5 +775,164 @@ describe("настройки отображения", () => {
     } finally {
       await fs.rm(path.join(os.homedir(), ".gemini", "antigravity-cli", "brain", providerThreadId), { recursive: true, force: true });
     }
+  });
+});
+
+describe("многошаговые ходы Codex (post-tool tokenUsage)", () => {
+  function codexUsage(lastOut: number, totalOut: number, totalTokens: number, lastTotal = 150_000) {
+    return {
+      last: {
+        inputTokens: lastTotal - lastOut,
+        cachedInputTokens: 140_000,
+        cacheReadInputTokens: 140_000,
+        cacheWriteInputTokens: 0,
+        outputTokens: lastOut,
+        reasoningOutputTokens: 10,
+        totalTokens: lastTotal,
+      },
+      total: {
+        inputTokens: totalTokens - totalOut,
+        cachedInputTokens: totalTokens - totalOut,
+        cacheReadInputTokens: totalTokens - totalOut,
+        cacheWriteInputTokens: 0,
+        outputTokens: totalOut,
+        reasoningOutputTokens: 50,
+        totalTokens,
+      },
+      modelContextWindow: 525_000,
+    };
+  }
+
+  it("считает живую скорость шагов Codex, когда usage приходит через ~50 мс после item/completed инструментов", async () => {
+    const rows: EventRow[] = [
+      row("turn/started", 1, 0, {}, "t1"),
+      row("item/completed", 2, 10_000, { item: { type: "commandExecution", id: "t1-cmd" } }, "t1"),
+      row("item/completed", 3, 29_950, { item: { type: "agentMessage", id: "t1-msg" } }, "t1"),
+      row("thread/tokenUsage/updated", 4, 30_000, { tokenUsage: codexUsage(800, 800, 100_000, 75_000) }, "t1"),
+      row("turn/completed", 5, 30_000, {}, "t1"),
+      row("turn/started", 6, 40_000, {}, "t2"),
+      row("item/started", 7, 46_000, { item: { type: "commandExecution", id: "cmd-1" } }, "t2"),
+      row("item/completed", 8, 46_350, { item: { type: "commandExecution", id: "cmd-1" } }, "t2"),
+      row("thread/tokenUsage/updated", 9, 46_400, { tokenUsage: codexUsage(240, 1_040, 250_000) }, "t2"),
+    ];
+    const { host } = await load(rows);
+    await emit(host, 9);
+
+    expect(await host.bb.storage.kv.get(turnKey("t2"))).toMatchObject({
+      output: 240,
+      durationMs: 6_000,
+      turnDurationMs: 6_400,
+      tokPerSec: 40,
+    });
+    expect(await host.harness.behavior.callRpc("thread_usage", { threadId: THREAD })).toEqual({
+      threadId: THREAD,
+      total: 225_000,
+      turns: 2,
+      averageTokPerSec: 40,
+      currentTokPerSec: 40,
+      modelContextWindow: 525_000,
+    });
+
+    rows.push(
+      row("item/started", 10, 48_000, { item: { type: "reasoning", id: "r-2" } }, "t2"),
+      row("item/completed", 11, 49_000, { item: { type: "reasoning", id: "r-2" } }, "t2"),
+    );
+    let seq = 11;
+    for (let i = 0; i < 6; i += 1) {
+      rows.push(
+        row("item/started", ++seq, 51_400 + i * 500, { item: { type: "commandExecution", id: `batch-${i}` } }, "t2"),
+        row("item/completed", ++seq, 51_800 + i * 500, { item: { type: "commandExecution", id: `batch-${i}` } }, "t2"),
+      );
+    }
+    rows.push(
+      row("thread/tokenUsage/updated", ++seq, 54_350, { tokenUsage: codexUsage(250, 1_290, 400_000) }, "t2"),
+    );
+    await emit(host, seq);
+
+    expect(await host.bb.storage.kv.get(turnKey("t2"))).toMatchObject({
+      output: 250,
+      durationMs: 5_000,
+      tokPerSec: 50,
+    });
+    expect(await host.harness.behavior.callRpc("thread_usage", { threadId: THREAD })).toMatchObject({
+      averageTokPerSec: 45,
+      currentTokPerSec: 50,
+    });
+
+    rows.push(
+      row("item/started", ++seq, 56_000, { item: { type: "agentMessage", id: "final-msg" } }, "t2"),
+      row("item/completed", ++seq, 64_300, { item: { type: "agentMessage", id: "final-msg" } }, "t2"),
+      row("thread/tokenUsage/updated", ++seq, 64_350, { tokenUsage: codexUsage(300, 1_590, 550_000) }, "t2"),
+      row("turn/completed", ++seq, 64_350, {}, "t2"),
+    );
+    await emit(host, seq);
+
+    expect(await host.bb.storage.kv.get(turnKey("t2"))).toMatchObject({
+      output: 300,
+      durationMs: 10_000,
+      tokPerSec: 30,
+    });
+    const finalSummary = await host.harness.behavior.callRpc("thread_usage", { threadId: THREAD }) as Record<string, unknown>;
+    expect(finalSummary).toEqual({
+      threadId: THREAD,
+      total: 225_000,
+      turns: 2,
+      averageTokPerSec: 35,
+      modelContextWindow: 525_000,
+    });
+    expect(finalSummary.currentTokPerSec).toBeUndefined();
+  });
+
+  it("учитывает фоновый инструмент с прошлого шага и незавершённый инструмент текущего шага", async () => {
+    const rows: EventRow[] = [
+      row("turn/started", 1, 0, {}, "t2"),
+      row("item/started", 2, 4_000, { item: { type: "commandExecution", id: "bg-cmd" } }, "t2"),
+      row("thread/tokenUsage/updated", 3, 12_000, { tokenUsage: codexUsage(160, 160, 150_000) }, "t2"),
+    ];
+    const { host } = await load(rows);
+    await emit(host, 3);
+
+    expect(await host.bb.storage.kv.get(turnKey("t2"))).toMatchObject({
+      durationMs: 4_000,
+      tokPerSec: 40,
+    });
+
+    rows.push(
+      row("item/completed", 4, 15_000, { item: { type: "commandExecution", id: "bg-cmd" } }, "t2"),
+      row("item/started", 5, 16_000, { item: { type: "reasoning", id: "r-bg" } }, "t2"),
+      row("item/completed", 6, 17_000, { item: { type: "reasoning", id: "r-bg" } }, "t2"),
+      row("item/started", 7, 20_000, { item: { type: "commandExecution", id: "cmd-2" } }, "t2"),
+      row("item/completed", 8, 20_300, { item: { type: "commandExecution", id: "cmd-2" } }, "t2"),
+      row("thread/tokenUsage/updated", 9, 20_350, { tokenUsage: codexUsage(250, 410, 300_000) }, "t2"),
+    );
+    await emit(host, 9);
+
+    expect(await host.bb.storage.kv.get(turnKey("t2"))).toMatchObject({
+      durationMs: 5_000,
+      tokPerSec: 50,
+    });
+    expect(await host.harness.behavior.callRpc("thread_usage", { threadId: THREAD })).toMatchObject({
+      currentTokPerSec: 50,
+    });
+
+    rows.push(
+      row("thread/tokenUsage/updated", 10, 22_350, { tokenUsage: codexUsage(60, 470, 450_000) }, "t2"),
+    );
+    await emit(host, 10);
+    expect(await host.bb.storage.kv.get(turnKey("t2"))).toMatchObject({
+      durationMs: 2_000,
+      tokPerSec: 30,
+    });
+    expect(await host.harness.behavior.callRpc("thread_usage", { threadId: THREAD })).toMatchObject({
+      currentTokPerSec: 30,
+    });
+
+    rows.push(
+      row("thread/tokenUsage/updated", 11, 22_850, { tokenUsage: codexUsage(20, 490, 600_000) }, "t2"),
+    );
+    await emit(host, 11);
+    expect(await host.harness.behavior.callRpc("thread_usage", { threadId: THREAD })).toMatchObject({
+      currentTokPerSec: 30,
+    });
   });
 });

@@ -12,7 +12,13 @@ export function makeTurnUsage(input: {
    * turn/started). `undefined` — окно неизвестно: длительность не выдумываем.
    */
   windowStartedAt?: number | null;
-  /** Конец окна и хода: turn/completed (или время usage-события). */
+  /**
+   * Конец окна последнего вызова модели (по умолчанию = `endedAt`).
+   * Для шагов Codex, где `thread/tokenUsage/updated` приходит ~50 мс после
+   * выполнения вызванных шагом инструментов, это `item/started` первого из них.
+   */
+  windowEndedAt?: number;
+  /** Конец хода: turn/completed (или время usage-события). */
   endedAt: number;
   /** Начало всего хода из turn/started; null, если его не нашли. */
   turnStartedAt: number | null;
@@ -23,9 +29,10 @@ export function makeTurnUsage(input: {
 }): TurnUsage {
   const { last } = input.tokenUsage;
   const windowStartedAt = input.windowStartedAt;
+  const windowEndedAt = input.windowEndedAt ?? input.endedAt;
   const elapsed = windowStartedAt === undefined || windowStartedAt === null
     ? null
-    : input.endedAt - windowStartedAt;
+    : windowEndedAt - windowStartedAt;
   const durationMs = elapsed !== null && elapsed > 0 ? elapsed : undefined;
   const tokPerSec = durationMs !== undefined && durationMs >= 1_000 && last.outputTokens > 0
     ? Math.round((last.outputTokens / (durationMs / 1_000)) * 10) / 10
