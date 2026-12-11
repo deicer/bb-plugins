@@ -226,3 +226,75 @@ test("defaults Google Antigravity to disabled when agy CLI is not installed", as
   assert.equal(result.providers[0]!.id, "acp-antigravity-acp");
   assert.equal(result.providers[0]!.enabled, false);
 });
+
+test("skips provider-usage.v1 resources already aggregated by bb--provider-usage to avoid duplicate accounts", async () => {
+  const values = new Map<string, unknown>();
+  const getResourceCalls: string[] = [];
+  let handlers: Record<string, (input: unknown, context: unknown) => Promise<unknown>>;
+  const nativeProviders = [
+    { id: "codex", displayName: "Codex" },
+    { id: "acp-antigravity", displayName: "Antigravity" },
+  ];
+  const discovered = [
+    { pluginId: "provider-codex", method: "provider-usage.v1.listResources" },
+    { pluginId: "provider-codex", method: "provider-usage.v1.getResource" },
+    { pluginId: "provider-acp", method: "provider-usage.v1.listResources" },
+    { pluginId: "provider-acp", method: "provider-usage.v1.getResource" },
+  ];
+  const bb = {
+    hosts: { experimental_client: () => ({ call: async () => { throw new Error("should not call host"); } }) },
+    storage: { kv: { get: async (key: string) => values.get(key), set: async (key: string, value: unknown) => { values.set(key, value); } } },
+    sdk: {
+      system: { config: async () => ({ primaryHostId: "host-1" }) },
+      providers: { list: async () => nativeProviders },
+      plugins: {
+        experimental_discoverRpc: async (args?: { method?: string }) =>
+          args?.method ? discovered.filter(entry => entry.method === args.method) : discovered,
+        callRpc: async ({ pluginId, method, input }: { pluginId: string; method: string; input: any }) => {
+          if (pluginId === "bb--provider-usage") {
+            return {
+              machines: [{
+                id: "host-1",
+                displayName: "Laptop",
+                status: "connected",
+                error: null,
+                providers: [
+                  {
+                    id: 'provider-codex:["host-1","codex"]',
+                    providerId: "codex",
+                    displayName: "Codex",
+                    usage: { status: "ok", accountEmail: "u@example.com", planLabel: "Prolite", windows: [{ label: "Weekly limit", usedPercent: 29, resetsAt: null }] },
+                  },
+                  {
+                    id: 'provider-acp:["host-1","acp-antigravity"]',
+                    providerId: "acp-antigravity",
+                    displayName: "Antigravity",
+                    usage: { status: "ok", accountEmail: null, planLabel: null, windows: [{ label: "Weekly · Gemini", usedPercent: 88, resetsAt: null }] },
+                  },
+                ],
+              }],
+            };
+          }
+          if (method === "provider-usage.v1.listResources") {
+            if (pluginId === "provider-codex") {
+              return { resources: [{ id: '["host-1","codex"]', providerId: "codex", label: "Codex", scope: { kind: "host", hostId: "host-1" } }] };
+            }
+            return { resources: [{ id: '["host-1","acp-antigravity"]', providerId: "acp-antigravity", label: "Antigravity", scope: { kind: "host", hostId: "host-1" } }] };
+          }
+          getResourceCalls.push(`${pluginId}:${input.resourceId}`);
+          throw new Error("duplicate resource should not be fetched");
+        },
+      },
+    },
+    rpc: { register: (_contract: unknown, registered: typeof handlers) => { handlers = registered; }, experimental_invalidate: () => {} },
+    events: { on: () => {} },
+  } as unknown as BbPluginApi;
+  plugin(bb);
+
+  const result = contract.overview.output.parse(await handlers!.overview!({ hostId: "host-1" }, {}));
+  const codex = result.providers.find(p => p.id === "codex");
+  const agy = result.providers.find(p => p.id === "acp-antigravity");
+  assert.equal(codex?.accounts.length, 1);
+  assert.equal(agy?.accounts.length, 1);
+  assert.deepEqual(getResourceCalls, []);
+});

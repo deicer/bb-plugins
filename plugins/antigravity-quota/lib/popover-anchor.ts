@@ -45,18 +45,48 @@ export function detectWindowKind(label: string): "5h" | "weekly" | null {
   return null;
 }
 
+export function normalizeGroupName(raw: string): string {
+  const trimmed = raw.trim();
+  if (/gemini/i.test(trimmed)) return "Gemini Models";
+  if (/claude|gpt|3p/i.test(trimmed)) return "Claude and GPT models";
+  return trimmed;
+}
+
+export function parseWindowLabel(
+  label: string,
+): { group: string; window: "5h" | "weekly" } | null {
+  const normalized = label.trim();
+  if (!normalized) return null;
+  const parts = normalized
+    .split(/[·:]/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length >= 2) {
+    const firstKind = detectWindowKind(parts[0]!);
+    if (firstKind) {
+      return {
+        group: normalizeGroupName(parts.slice(1).join(" · ")),
+        window: firstKind,
+      };
+    }
+    const lastKind = detectWindowKind(parts[parts.length - 1]!);
+    if (lastKind) {
+      return {
+        group: normalizeGroupName(parts.slice(0, -1).join(" · ")),
+        window: lastKind,
+      };
+    }
+    return null;
+  }
+  const kind = detectWindowKind(normalized);
+  if (!kind) return null;
+  return { group: "Gemini Models", window: kind };
+}
+
 export function parseTooltipSummary(summary: string): { group: string; window: "5h" | "weekly" } | null {
   const beforeDash = summary.split("—")[0]?.trim() ?? "";
   if (!beforeDash) return null;
-  const parts = beforeDash.split("·").map((part) => part.trim()).filter(Boolean);
-  if (parts.length >= 2) {
-    const kind = detectWindowKind(parts[parts.length - 1]!);
-    if (!kind) return null;
-    return { group: parts.slice(0, -1).join(" · "), window: kind };
-  }
-  const kind = detectWindowKind(beforeDash);
-  if (!kind) return null;
-  return { group: "Gemini Models", window: kind };
+  return parseWindowLabel(beforeDash);
 }
 
 function createScopedElement<K extends keyof HTMLElementTagNameMap>(
@@ -113,7 +143,7 @@ export function mountPopoverAnchors(doc: Document, pluginId: string) {
       return { changed: true, value: null };
     }
 
-    const expectedWindows = popover.querySelectorAll(".usage-rings-group .usage-rings-window").length;
+    const expectedWindows = popover.querySelectorAll(".usage-rings-window").length;
     const prevPopover = currentAnchors.popover;
     const stillMounted =
       popover === activePopover &&
@@ -153,6 +183,7 @@ export function mountPopoverAnchors(doc: Document, pluginId: string) {
     popoverNodes.push(headerNode);
 
     const windows: WindowAnchor[] = [];
+    const mountedWindowEls = new Set<HTMLElement>();
     popover.querySelectorAll<HTMLElement>(".usage-rings-group").forEach((groupEl, groupIndex) => {
       const groupTitle = groupEl.querySelector<HTMLElement>(".usage-rings-group-title")?.textContent?.trim();
       if (!groupTitle) return;
@@ -160,15 +191,34 @@ export function mountPopoverAnchors(doc: Document, pluginId: string) {
         const label = winEl.querySelector<HTMLElement>("div > span")?.textContent?.trim() ?? "";
         const kind = detectWindowKind(label);
         if (!kind) return;
+        mountedWindowEls.add(winEl);
         const slotNode = createScopedElement(doc, "div", pluginId);
         winEl.append(slotNode);
         popoverNodes.push(slotNode);
         windows.push({
           key: `${groupIndex}-${winIndex}-${groupTitle}-${kind}`,
-          group: groupTitle,
+          group: normalizeGroupName(groupTitle),
           window: kind,
           node: slotNode,
         });
+      });
+    });
+
+    // Also support flat native BB Antigravity windows (e.g. "Weekly · Gemini",
+    // "Five-hour limit · Claude and GPT") rendered without .usage-rings-group.
+    popover.querySelectorAll<HTMLElement>(".usage-rings-window").forEach((winEl, winIndex) => {
+      if (mountedWindowEls.has(winEl)) return;
+      const label = winEl.querySelector<HTMLElement>("div > span")?.textContent?.trim() ?? "";
+      const parsed = parseWindowLabel(label);
+      if (!parsed) return;
+      const slotNode = createScopedElement(doc, "div", pluginId);
+      winEl.append(slotNode);
+      popoverNodes.push(slotNode);
+      windows.push({
+        key: `flat-${winIndex}-${parsed.group}-${parsed.window}`,
+        group: parsed.group,
+        window: parsed.window,
+        node: slotNode,
       });
     });
 

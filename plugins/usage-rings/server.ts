@@ -90,6 +90,7 @@ export default function plugin(bb: BbPluginApi) {
     hostId: string | null,
     providers: { id: string; displayName: string }[],
     saved: readonly ProviderPreference[],
+    nativeAccountIds: ReadonlySet<string>,
     refresh = false,
     signal?: AbortSignal,
   ): Promise<ExternalResourceEntry[]> {
@@ -119,6 +120,12 @@ export default function plugin(bb: BbPluginApi) {
       }
       const matching = listed.resources.filter(resource => resource.scope.kind !== "host" || resource.scope.hostId === hostId);
       return Promise.all(matching.map(async (resource): Promise<ExternalResourceEntry | null> => {
+        // Built-in providers (provider-codex, provider-acp, …) also expose
+        // provider-usage.v1 resources that bb--provider-usage already aggregates
+        // under `${pluginId}:${resource.id}`; skip them to avoid duplicate accounts.
+        if (nativeAccountIds.has(resource.id) || nativeAccountIds.has(`${method.pluginId}:${resource.id}`)) {
+          return null;
+        }
         const displayName = providers.find(provider => provider.id === resource.providerId)?.displayName ?? resource.label;
         if (disabledIds.has(resource.providerId)) {
           return { providerId: resource.providerId, id: resource.id, label: resource.label, displayName, usage: null };
@@ -159,7 +166,10 @@ export default function plugin(bb: BbPluginApi) {
       bb.sdk.providers.list(selectedHost ? { hostId: selectedHost } : {}),
     ]);
     const nativeUsageIds = new Set(usageRoster.map(provider => provider.id));
-    const antigravityProviders = allProviders.filter(provider => !nativeUsageIds.has(provider.id) && isAntigravityProvider(provider));
+    const hasNativeAntigravity = usageRoster.some(isAntigravityProvider);
+    const antigravityProviders = hasNativeAntigravity
+      ? []
+      : allProviders.filter(provider => !nativeUsageIds.has(provider.id) && isAntigravityProvider(provider));
     const antigravityIds = new Set(antigravityProviders.map(provider => provider.id));
     const input = { force: false, machineIds: selectedHost ? [selectedHost] : null, providerIds: [] as string[], maxAgeMs: 60_000 };
     const getUsage = (args: typeof input) => bb.sdk.plugins.callRpc({
@@ -189,8 +199,9 @@ export default function plugin(bb: BbPluginApi) {
     } catch {
       error = "Не удалось прочитать лимиты. Проверьте, включён ли встроенный Provider Usage.";
     }
+    const nativeAccountIds = new Set((machine?.providers ?? []).map(provider => provider.id));
     let external: ExternalResourceEntry[] = [];
-    try { external = await readExternalUsage(selectedHost, allProviders, saved, force, signal); } catch { /* Native provider limits remain available. */ }
+    try { external = await readExternalUsage(selectedHost, allProviders, saved, nativeAccountIds, force, signal); } catch { /* Native provider limits remain available. */ }
     const seenRosterIds = new Set([...nativeUsageIds, ...antigravityIds]);
     const externalProviders = [] as { id: string; displayName: string; logoUrl?: string | null; icon?: Overview["providers"][number]["icon"]; strings?: Overview["providers"][number]["strings"] }[];
     for (const resource of external) {
