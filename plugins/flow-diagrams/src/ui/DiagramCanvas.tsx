@@ -3,6 +3,7 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { documentBounds, type NodePatch } from "../graph.ts";
+import { ActionTooltip } from "./Tooltip.tsx";
 import { computeEdgePath } from "../svg-export.ts";
 import type {
   DiagramDocument,
@@ -35,12 +36,21 @@ const COLOR_DOTS: Record<NodeColor, string> = {
   purple: "bg-violet-400 border-violet-500",
 };
 
-const SHAPES: Array<{ kind: NodeKind; icon: string; title: string }> = [
-  { kind: "process", icon: "Square", title: "Блок" },
-  { kind: "decision", icon: "Diamond", title: "Условие" },
-  { kind: "terminal", icon: "Pill", title: "Старт / конец" },
-  { kind: "note", icon: "StickyNote", title: "Заметка" },
+const SHAPES: Array<{ kind: NodeKind; icon: string; title: string; hint: string }> = [
+  { kind: "process", icon: "Square", title: "Блок", hint: "Обычный блок процесса" },
+  { kind: "decision", icon: "Diamond", title: "Условие", hint: "Ромб условия с ветками" },
+  { kind: "terminal", icon: "Pill", title: "Старт / конец", hint: "Начало или конец сценария" },
+  { kind: "note", icon: "StickyNote", title: "Заметка", hint: "Заметка к схеме" },
 ];
+
+const COLOR_LABELS: Record<NodeColor, string> = {
+  default: "Стандартный",
+  blue: "Синий",
+  green: "Зелёный",
+  amber: "Жёлтый",
+  red: "Красный",
+  purple: "Фиолетовый",
+};
 
 const COLORS = Object.keys(COLOR_DOTS) as NodeColor[];
 
@@ -515,40 +525,52 @@ export function DiagramCanvas(props: DiagramCanvasProps) {
                     className="w-28 rounded-full border border-primary bg-card px-2 py-1 text-center text-xs text-foreground shadow outline-none"
                   />
                 ) : (
-                  <button
-                    type="button"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      startEditingEdge(edge.id, edge.label);
-                    }}
-                    aria-label={
-                      label === "" ? "Добавить подпись связи" : `Связь: ${label}`
-                    }
-                    className={cn(
-                      "cursor-pointer rounded-full border px-2 py-0.5 text-[11px] shadow-sm transition-colors",
+                  <ActionTooltip
+                    label={
                       label === ""
-                        ? "border-dashed border-border bg-card/80 text-muted-foreground"
-                        : "border-border bg-card text-foreground",
-                      selected
-                        ? "border-primary text-primary"
-                        : label === "" && "opacity-0 hover:opacity-100",
-                    )}
+                        ? "Добавить подпись ветки (Да / Нет)"
+                        : `Изменить подпись связи «${label}»`
+                    }
                   >
-                    {label === "" ? "+" : label}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        startEditingEdge(edge.id, edge.label);
+                      }}
+                      aria-label={
+                        label === ""
+                          ? "Добавить подпись связи"
+                          : `Связь: ${label}`
+                      }
+                      className={cn(
+                        "cursor-pointer rounded-full border px-2 py-0.5 text-[11px] shadow-sm transition-colors",
+                        label === ""
+                          ? "border-dashed border-border bg-card/80 text-muted-foreground"
+                          : "border-border bg-card text-foreground",
+                        selected
+                          ? "border-primary text-primary"
+                          : label === "" && "opacity-0 hover:opacity-100",
+                      )}
+                    >
+                      {label === "" ? "+" : label}
+                    </button>
+                  </ActionTooltip>
                 )}
                 {selected ? (
-                  <button
-                    type="button"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onDeleteEdge(edge.id);
-                    }}
-                    aria-label="Удалить связь"
-                    className="cursor-pointer rounded-full border border-border bg-card px-1.5 text-[11px] text-muted-foreground hover:text-destructive"
-                  >
-                    ×
-                  </button>
+                  <ActionTooltip label="Удалить эту связь">
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onDeleteEdge(edge.id);
+                      }}
+                      aria-label="Удалить связь"
+                      className="cursor-pointer rounded-full border border-border bg-card px-1.5 text-[11px] text-muted-foreground hover:text-destructive"
+                    >
+                      ×
+                    </button>
+                  </ActionTooltip>
                 ) : null}
               </div>
             );
@@ -645,70 +667,83 @@ export function DiagramCanvas(props: DiagramCanvasProps) {
                     onDoubleClick={(event) => event.stopPropagation()}
                   >
                     {SHAPES.map((shape) => (
-                      <button
-                        key={shape.kind}
-                        type="button"
-                        title={shape.title}
-                        aria-label={shape.title}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onUpdateNode(node.id, { kind: shape.kind });
-                        }}
-                        className={cn(
-                          "grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
-                          node.kind === shape.kind && "bg-muted text-foreground",
-                        )}
-                      >
-                        <Icon name={shape.icon} className="size-4" />
-                      </button>
+                      <ActionTooltip key={shape.kind} label={shape.hint}>
+                        <button
+                          type="button"
+                          aria-label={shape.title}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onUpdateNode(node.id, { kind: shape.kind });
+                          }}
+                          className={cn(
+                            "grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
+                            node.kind === shape.kind && "bg-muted text-foreground",
+                          )}
+                        >
+                          <Icon name={shape.icon} className="size-4" />
+                        </button>
+                      </ActionTooltip>
                     ))}
                     <span className="mx-0.5 h-5 w-px bg-border" />
                     {COLORS.map((color) => (
-                      <button
+                      <ActionTooltip
                         key={color}
-                        type="button"
-                        title={`Цвет: ${color}`}
-                        aria-label={`Цвет: ${color}`}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onUpdateNode(node.id, { color });
-                        }}
-                        className={cn(
-                          "size-4 cursor-pointer rounded-full border",
-                          COLOR_DOTS[color],
-                          node.color === color && "ring-2 ring-primary ring-offset-1",
-                        )}
-                      />
+                        label={`Цвет блока: ${COLOR_LABELS[color]}`}
+                      >
+                        <button
+                          type="button"
+                          aria-label={`Цвет: ${COLOR_LABELS[color]}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onUpdateNode(node.id, { color });
+                          }}
+                          className={cn(
+                            "size-4 cursor-pointer rounded-full border",
+                            COLOR_DOTS[color],
+                            node.color === color &&
+                              "ring-2 ring-primary ring-offset-1",
+                          )}
+                        />
+                      </ActionTooltip>
                     ))}
                     <span className="mx-0.5 h-5 w-px bg-border" />
-                    <button
-                      type="button"
-                      title="Связать с другим блоком"
-                      aria-label="Связать с другим блоком"
-                      aria-pressed={connectingFrom === node.id}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onToggleConnect(node.id);
-                      }}
-                      className={cn(
-                        "grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
-                        connectingFrom === node.id && "bg-primary/15 text-primary",
-                      )}
+                    <ActionTooltip
+                      label={
+                        connectingFrom === node.id
+                          ? "Отменить режим связи"
+                          : "Связать с другим блоком"
+                      }
                     >
-                      <Icon name="Link2" className="size-4" />
-                    </button>
-                    <button
-                      type="button"
-                      title="Удалить блок"
-                      aria-label="Удалить блок"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onDeleteNode(node.id);
-                      }}
-                      className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                    >
-                      <Icon name="Trash2" className="size-4" />
-                    </button>
+                      <button
+                        type="button"
+                        aria-label="Связать с другим блоком"
+                        aria-pressed={connectingFrom === node.id}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onToggleConnect(node.id);
+                        }}
+                        className={cn(
+                          "grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
+                          connectingFrom === node.id &&
+                            "bg-primary/15 text-primary",
+                        )}
+                      >
+                        <Icon name="Link2" className="size-4" />
+                      </button>
+                    </ActionTooltip>
+                    <ActionTooltip label="Удалить этот блок и его связи">
+                      <button
+                        type="button"
+                        aria-label="Удалить блок"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onDeleteNode(node.id);
+                        }}
+                        className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                      >
+                        <Icon name="Trash2" className="size-4" />
+                      </button>
+                    </ActionTooltip>
                   </div>
                 ) : null}
 
@@ -740,26 +775,27 @@ export function DiagramCanvas(props: DiagramCanvasProps) {
                     onPointerLeave={() => leaveNode(node.id)}
                     onDoubleClick={(event) => event.stopPropagation()}
                   >
-                    <button
-                      type="button"
-                      title="Добавить ветку (можно нажать несколько раз)"
-                      aria-label="Добавить ветку"
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onPointerEnter={() => enterNode(node.id)}
-                      onDoubleClick={(event) => event.stopPropagation()}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        // Keep the parent selected after a hover-triggered click
-                        // so the next `+` click adds a parallel branch.
-                        onSelectNode(node.id);
-                        onAddChild(node.id);
-                      }}
-                      className={cn(
-                        "absolute left-1/2 top-1/2 grid size-8 -translate-x-1/2 -translate-y-1/2 cursor-pointer place-items-center rounded-full border border-primary bg-primary text-primary-foreground shadow-md transition-transform hover:scale-110",
-                      )}
-                    >
-                      <Icon name="Plus" className="size-4" />
-                    </button>
+                    <ActionTooltip label="Добавить ветку — можно нажать несколько раз подряд">
+                      <button
+                        type="button"
+                        aria-label="Добавить ветку"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onPointerEnter={() => enterNode(node.id)}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          // Keep the parent selected after a hover-triggered
+                          // click so the next `+` adds a parallel branch.
+                          onSelectNode(node.id);
+                          onAddChild(node.id);
+                        }}
+                        className={cn(
+                          "absolute left-1/2 top-1/2 grid size-8 -translate-x-1/2 -translate-y-1/2 cursor-pointer place-items-center rounded-full border border-primary bg-primary text-primary-foreground shadow-md transition-transform hover:scale-110",
+                        )}
+                      >
+                        <Icon name="Plus" className="size-4" />
+                      </button>
+                    </ActionTooltip>
                   </div>
                 ) : null}
               </div>
@@ -768,43 +804,50 @@ export function DiagramCanvas(props: DiagramCanvasProps) {
         </div>
 
         <div className="absolute bottom-3 left-3 z-40 flex items-center gap-1 rounded-lg border border-border bg-card/95 p-1 shadow-sm">
-          <button
-            type="button"
-            onClick={() => zoomBy(1 / 1.2)}
-            aria-label="Уменьшить"
-            className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-          >
-            <Icon name="Minus" className="size-4" />
-          </button>
+          <ActionTooltip label="Уменьшить масштаб">
+            <button
+              type="button"
+              onClick={() => zoomBy(1 / 1.2)}
+              aria-label="Уменьшить"
+              className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <Icon name="Minus" className="size-4" />
+            </button>
+          </ActionTooltip>
           <span className="min-w-10 text-center text-xs tabular-nums text-muted-foreground">
             {Math.round(viewport.scale * 100)}%
           </span>
-          <button
-            type="button"
-            onClick={() => zoomBy(1.2)}
-            aria-label="Увеличить"
-            className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-          >
-            <Icon name="Plus" className="size-4" />
-          </button>
+          <ActionTooltip label="Увеличить масштаб">
+            <button
+              type="button"
+              onClick={() => zoomBy(1.2)}
+              aria-label="Увеличить"
+              className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <Icon name="Plus" className="size-4" />
+            </button>
+          </ActionTooltip>
           <span className="mx-0.5 h-5 w-px bg-border" />
-          <button
-            type="button"
-            onClick={fitToView}
-            aria-label="Вписать в экран"
-            className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-          >
-            <Icon name="Maximize" className="size-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onAddFreeNode}
-            aria-label="Добавить блок"
-            title="Добавить отдельный блок"
-            className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-          >
-            <Icon name="SquarePlus" className="size-4" />
-          </button>
+          <ActionTooltip label="Вписать всю диаграмму в экран">
+            <button
+              type="button"
+              onClick={fitToView}
+              aria-label="Вписать в экран"
+              className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <Icon name="Maximize" className="size-4" />
+            </button>
+          </ActionTooltip>
+          <ActionTooltip label="Добавить отдельный блок вне дерева">
+            <button
+              type="button"
+              onClick={onAddFreeNode}
+              aria-label="Добавить блок"
+              className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <Icon name="SquarePlus" className="size-4" />
+            </button>
+          </ActionTooltip>
         </div>
 
         {connectingFrom !== null ? (

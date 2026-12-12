@@ -8,25 +8,41 @@ import {
   toPlantUmlActivity,
   toPlantUmlState,
 } from "../uml.ts";
+import { ActionTooltip } from "./Tooltip.tsx";
 
 const TABS: ReadonlyArray<{
   id: "activity" | "state" | "mermaid";
   label: string;
+  hint: string;
   format: ExportFormat;
 }> = [
-  { id: "activity", label: "UML Activity", format: "puml-activity" },
-  { id: "state", label: "UML State", format: "puml-state" },
-  { id: "mermaid", label: "Mermaid", format: "mermaid" },
+  {
+    id: "activity",
+    label: "UML Activity",
+    hint: "PlantUML Activity: ветвления, циклы и параллельные ветки",
+    format: "puml-activity",
+  },
+  {
+    id: "state",
+    label: "UML State",
+    hint: "PlantUML State: точная копия графа без потерь",
+    format: "puml-state",
+  },
+  {
+    id: "mermaid",
+    label: "Mermaid",
+    hint: "Mermaid Flowchart для GitHub и документации",
+    format: "mermaid",
+  },
 ];
 
 export interface UmlDrawerProps {
   doc: DiagramDocument;
   onSave: (format: ExportFormat) => void;
-  onClose: () => void;
 }
 
-/** Live PlantUML / Mermaid code for the current graph, with copy and save. */
-export function UmlDrawer({ doc, onSave, onClose }: UmlDrawerProps) {
+/** Live PlantUML / Mermaid code body for the current graph. */
+export function UmlDrawer({ doc, onSave }: UmlDrawerProps) {
   const [tab, setTab] = useState<(typeof TABS)[number]["id"]>("activity");
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
@@ -51,14 +67,29 @@ export function UmlDrawer({ doc, onSave, onClose }: UmlDrawerProps) {
   };
 
   return (
-    <aside
-      className="flex h-full min-h-0 shrink-0 flex-col border-l border-border bg-card"
-      style={{ width: 360 }}
-      aria-label="Код диаграммы"
-    >
-      <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
-        <div className="text-sm font-medium">Код</div>
-        <div className="flex items-center gap-1">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border px-2 py-1.5">
+        {TABS.map((entry) => (
+          <ActionTooltip key={entry.id} label={entry.hint}>
+            <button
+              type="button"
+              onClick={() => setTab(entry.id)}
+              aria-pressed={entry.id === tab}
+              className={cn(
+                "cursor-pointer rounded-md px-2.5 py-1 text-xs transition-colors",
+                entry.id === tab
+                  ? "bg-muted font-medium text-foreground"
+                  : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+              )}
+            >
+              {entry.label}
+            </button>
+          </ActionTooltip>
+        ))}
+        <span className="mx-0.5 h-5 w-px bg-border" />
+        <ActionTooltip
+          label={copied ? "Код скопирован в буфер обмена" : "Скопировать код в буфер обмена"}
+        >
           <button
             type="button"
             onClick={() => void copy()}
@@ -67,6 +98,8 @@ export function UmlDrawer({ doc, onSave, onClose }: UmlDrawerProps) {
             <Icon name={copied ? "Check" : "Copy"} className="size-3.5" />
             {copied ? "Скопировано" : "Копировать"}
           </button>
+        </ActionTooltip>
+        <ActionTooltip label={`Сохранить ${active.label} на диск`}>
           <button
             type="button"
             onClick={() => onSave(active.format)}
@@ -75,34 +108,7 @@ export function UmlDrawer({ doc, onSave, onClose }: UmlDrawerProps) {
             <Icon name="Download" className="size-3.5" />
             Сохранить…
           </button>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Скрыть панель кода"
-            className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-          >
-            <Icon name="PanelRightClose" className="size-4" />
-          </button>
-        </div>
-      </div>
-
-      <div className="flex shrink-0 gap-1 border-b border-border px-2 py-1.5">
-        {TABS.map((entry) => (
-          <button
-            key={entry.id}
-            type="button"
-            onClick={() => setTab(entry.id)}
-            aria-pressed={entry.id === tab}
-            className={cn(
-              "cursor-pointer rounded-md px-2.5 py-1 text-xs transition-colors",
-              entry.id === tab
-                ? "bg-muted font-medium text-foreground"
-                : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-            )}
-          >
-            {entry.label}
-          </button>
-        ))}
+        </ActionTooltip>
       </div>
 
       {copyError === null ? null : (
@@ -119,6 +125,6 @@ export function UmlDrawer({ doc, onSave, onClose }: UmlDrawerProps) {
         Activity: ветвления → <code>if</code>/<code>switch</code>, параллельные ветки →{" "}
         <code>fork</code>. State: без потерь для любых циклов и слияний.
       </div>
-    </aside>
+    </div>
   );
 }

@@ -12,13 +12,19 @@ import {
 } from "./src/disk-save.ts";
 import { assertValidDiagramGraph } from "./src/graph.ts";
 import {
+  createFolder,
   deleteDiagram,
+  deleteFolder,
   getDiagram,
   listDiagrams,
+  listFolders,
+  moveDiagramToFolder,
+  renameFolder,
   saveDiagram,
 } from "./src/storage.ts";
 import {
   diagramDocumentSchema,
+  diagramFolderSchema,
   diagramSummarySchema,
 } from "./src/types.ts";
 
@@ -30,7 +36,10 @@ const MAX_RPC_CONTENT_CHARS = MAX_SAVE_BYTES * 2;
 export const rpcContract = defineRpcContract({
   diagrams_list: {
     input: z.null(),
-    output: z.object({ diagrams: z.array(diagramSummarySchema) }),
+    output: z.object({
+      diagrams: z.array(diagramSummarySchema),
+      folders: z.array(diagramFolderSchema),
+    }),
   },
   diagrams_get: {
     input: z.object({ id: z.string().min(1).max(80) }).strict(),
@@ -43,6 +52,32 @@ export const rpcContract = defineRpcContract({
   diagrams_delete: {
     input: z.object({ id: z.string().min(1).max(80) }).strict(),
     output: z.object({ removed: z.boolean() }),
+  },
+  folders_create: {
+    input: z.object({ name: z.string().trim().min(1).max(120) }).strict(),
+    output: z.object({ folder: diagramFolderSchema }),
+  },
+  folders_rename: {
+    input: z
+      .object({
+        id: z.string().min(1).max(80),
+        name: z.string().trim().min(1).max(120),
+      })
+      .strict(),
+    output: z.object({ folder: diagramFolderSchema }),
+  },
+  folders_delete: {
+    input: z.object({ id: z.string().min(1).max(80) }).strict(),
+    output: z.object({ removed: z.boolean() }),
+  },
+  diagrams_move_folder: {
+    input: z
+      .object({
+        id: z.string().min(1).max(80),
+        folderId: z.string().min(1).max(80).nullable(),
+      })
+      .strict(),
+    output: z.object({ diagram: diagramDocumentSchema }),
   },
   fs_list_dir: {
     input: z
@@ -80,7 +115,10 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.rpc.register(rpcContract, {
     async diagrams_list() {
-      return { diagrams: await listDiagrams(kv) };
+      return {
+        diagrams: await listDiagrams(kv),
+        folders: await listFolders(kv),
+      };
     },
     async diagrams_get({ id }) {
       const diagram = await getDiagram(kv, id);
@@ -110,6 +148,43 @@ export default async function plugin(bb: BbPluginApi) {
         });
       }
       return { removed };
+    },
+    async folders_create({ name }) {
+      const folder = await createFolder(kv, name);
+      bb.realtime.publish(DIAGRAMS_CHANGED, {
+        action: "folder-created",
+        folderId: folder.id,
+      });
+      return { folder };
+    },
+    async folders_rename({ id, name }) {
+      const folder = await renameFolder(kv, id, name);
+      if (folder === null) throw new Error(`Папка не найдена: ${id}`);
+      bb.realtime.publish(DIAGRAMS_CHANGED, {
+        action: "folder-renamed",
+        folderId: folder.id,
+      });
+      return { folder };
+    },
+    async folders_delete({ id }) {
+      const removed = await deleteFolder(kv, id);
+      if (removed) {
+        bb.realtime.publish(DIAGRAMS_CHANGED, {
+          action: "folder-deleted",
+          folderId: id,
+        });
+      }
+      return { removed };
+    },
+    async diagrams_move_folder({ id, folderId }) {
+      const diagram = await moveDiagramToFolder(kv, id, folderId);
+      if (diagram === null) throw new Error(`Диаграмма не найдена: ${id}`);
+      bb.realtime.publish(DIAGRAMS_CHANGED, {
+        action: "moved",
+        diagramId: diagram.id,
+        folderId: diagram.folderId,
+      });
+      return { diagram };
     },
     async fs_list_dir({ path }) {
       return listDirectory(path);

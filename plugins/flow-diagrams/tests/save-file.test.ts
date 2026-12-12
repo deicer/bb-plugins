@@ -65,6 +65,35 @@ describe("buildExportPayload", () => {
     expect(json.extension).toBe(".json");
     expect(JSON.parse(json.rpcContent).id).toBe("diag_export");
   });
+
+  it("builds the two Markdown payloads", async () => {
+    const withNotes: DiagramDocument = {
+      ...doc,
+      notes: "# План\n\n- [ ] Шаг",
+    };
+    const notes = await buildExportPayload(withNotes, "markdown-notes");
+    expect(notes.fileName).toBe("shema.md");
+    expect(notes.mimeType).toBe("text/markdown");
+    expect(notes.extension).toBe(".md");
+    expect(notes.encoding).toBe("utf8");
+    expect(notes.rpcContent).toBe(withNotes.notes);
+
+    const combined = await buildExportPayload(withNotes, "markdown-doc");
+    expect(combined.fileName).toBe("shema-doc.md");
+    expect(combined.rpcContent.startsWith("# Схема")).toBe(true);
+    expect(combined.rpcContent).toContain("# План");
+    expect(combined.rpcContent).toContain("```mermaid");
+    expect(combined.rpcContent).toContain("flowchart TD");
+
+    const withoutNotes = await buildExportPayload(
+      { ...doc, notes: "" },
+      "markdown-doc",
+    );
+    expect(withoutNotes.rpcContent.startsWith("# Схема\n\n```mermaid")).toBe(
+      true,
+    );
+    expect(withoutNotes.rpcContent).not.toContain("\n\n\n```mermaid");
+  });
 });
 
 describe("tryNativeSaveFilePicker", () => {

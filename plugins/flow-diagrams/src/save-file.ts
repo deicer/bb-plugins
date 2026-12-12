@@ -8,7 +8,9 @@ export type ExportFormat =
   | "puml-activity"
   | "puml-state"
   | "mermaid"
-  | "json";
+  | "json"
+  | "markdown-notes"
+  | "markdown-doc";
 
 export interface ExportPayload {
   format: ExportFormat;
@@ -145,6 +147,35 @@ export async function buildExportPayload(
         fileName: `${slug}.mmd`,
         mimeType: "text/plain",
         extension: ".mmd",
+        content,
+        encoding: "utf8",
+        rpcContent: content,
+      };
+    }
+    case "markdown-notes": {
+      const content = doc.notes ?? "";
+      return {
+        format,
+        fileName: `${slug}.md`,
+        mimeType: "text/markdown",
+        extension: ".md",
+        content,
+        encoding: "utf8",
+        rpcContent: content,
+      };
+    }
+    case "markdown-doc": {
+      const notes = (doc.notes ?? "").trim();
+      const parts = [`# ${doc.title}`, ""];
+      // No triple blank line when a diagram has no notes yet.
+      if (notes !== "") parts.push(notes, "");
+      parts.push("```mermaid", toMermaidFlowchart(doc), "```", "");
+      const content = parts.join("\n");
+      return {
+        format,
+        fileName: `${slug}-doc.md`,
+        mimeType: "text/markdown",
+        extension: ".md",
         content,
         encoding: "utf8",
         rpcContent: content,

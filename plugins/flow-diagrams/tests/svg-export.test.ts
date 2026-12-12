@@ -43,6 +43,8 @@ function makeDoc(overrides: Partial<DiagramDocument> = {}): DiagramDocument {
       { id: "e1", from: "p", to: "d", label: "Да" },
       { id: "e2", from: "t", to: "n", label: null },
     ],
+    folderId: null,
+    notes: "",
     createdAt: 1,
     updatedAt: 2,
     ...overrides,

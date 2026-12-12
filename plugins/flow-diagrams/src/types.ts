@@ -47,6 +47,18 @@ export const diagramEdgeSchema = z
   })
   .strict();
 
+export const diagramFolderSchema = z
+  .object({
+    id: z.string().min(1).max(80),
+    name: z.string().trim().min(1).max(120),
+    createdAt: z.number().int().nonnegative(),
+    updatedAt: z.number().int().nonnegative(),
+  })
+  .strict();
+
+/** Max length of the per-diagram Markdown notes. */
+export const MAX_NOTES_LENGTH = 100_000;
+
 export const diagramDocumentSchema = z
   .object({
     id: z.string().min(1).max(80),
@@ -54,6 +66,9 @@ export const diagramDocumentSchema = z
     direction: diagramDirectionSchema,
     nodes: z.array(diagramNodeSchema).max(2_000),
     edges: z.array(diagramEdgeSchema).max(4_000),
+    // Defaults keep documents stored before V2 parseable.
+    folderId: z.string().min(1).max(80).nullable().optional().default(null),
+    notes: z.string().max(MAX_NOTES_LENGTH).optional().default(""),
     createdAt: z.number().int().nonnegative(),
     updatedAt: z.number().int().nonnegative(),
   })
@@ -65,6 +80,7 @@ export const diagramSummarySchema = z
     title: z.string().min(1).max(200),
     direction: diagramDirectionSchema,
     nodeCount: z.number().int().nonnegative(),
+    folderId: z.string().min(1).max(80).nullable().optional().default(null),
     updatedAt: z.number().int().nonnegative(),
   })
   .strict();
@@ -76,6 +92,7 @@ export const ALLOWED_SAVE_EXTENSIONS = [
   ".puml",
   ".mmd",
   ".json",
+  ".md",
 ] as const;
 export const allowedSaveExtensionSchema = z.enum(ALLOWED_SAVE_EXTENSIONS);
 export type AllowedSaveExtension = (typeof ALLOWED_SAVE_EXTENSIONS)[number];
@@ -84,6 +101,7 @@ export type DiagramNode = z.infer<typeof diagramNodeSchema>;
 export type DiagramEdge = z.infer<typeof diagramEdgeSchema>;
 export type DiagramDocument = z.infer<typeof diagramDocumentSchema>;
 export type DiagramSummary = z.infer<typeof diagramSummarySchema>;
+export type DiagramFolder = z.infer<typeof diagramFolderSchema>;
 
 export function summarizeDiagram(doc: DiagramDocument): DiagramSummary {
   return {
@@ -91,6 +109,7 @@ export function summarizeDiagram(doc: DiagramDocument): DiagramSummary {
     title: doc.title,
     direction: doc.direction,
     nodeCount: doc.nodes.length,
+    folderId: doc.folderId ?? null,
     updatedAt: doc.updatedAt,
   };
 }

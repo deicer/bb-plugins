@@ -101,6 +101,8 @@ export function createDefaultDiagram(
       },
     ],
     edges: [],
+    folderId: null,
+    notes: "",
     createdAt: now,
     updatedAt: now,
   };

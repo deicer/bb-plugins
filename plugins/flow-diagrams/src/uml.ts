@@ -488,7 +488,8 @@ export function parseDiagramJson(raw: string): DiagramDocument {
   const edges = doc.edges.filter(
     (edge) => nodeIds.has(edge.from) && nodeIds.has(edge.to),
   );
-  const normalized: DiagramDocument = { ...doc, edges };
+  // Folder ids are local to this BB instance; a foreign file never joins one.
+  const normalized: DiagramDocument = { ...doc, edges, folderId: null };
   const issues = diagramGraphIssues(normalized);
   if (issues.length > 0) {
     throw new Error(`Некорректная диаграмма: ${issues[0]}`);

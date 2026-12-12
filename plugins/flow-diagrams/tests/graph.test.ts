@@ -440,6 +440,8 @@ describe("autoLayout cycle roots", () => {
         { id: "e2", from: "a", to: "b", label: null },
         { id: "e3", from: "b", to: "a", label: null },
       ],
+      folderId: null,
+      notes: "",
       createdAt: 1,
       updatedAt: 2,
     };

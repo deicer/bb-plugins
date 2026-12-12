@@ -44,6 +44,8 @@ function makeDoc(
     direction,
     nodes,
     edges,
+    folderId: null,
+    notes: "",
     createdAt: 1,
     updatedAt: 2,
   };
@@ -444,7 +446,7 @@ describe("toMermaidFlowchart", () => {
 });
 
 describe("JSON export/import", () => {
-  it("round-trips a document", () => {
+  it("round-trips a document with notes and resets folderId", () => {
     const doc = makeDoc(
       [
         ["a", "Старт", "terminal"],
@@ -452,7 +454,16 @@ describe("JSON export/import", () => {
       ],
       [["a", "b", "да"]],
     );
-    expect(parseDiagramJson(exportDiagramJson(doc))).toEqual(doc);
+    const withMeta = {
+      ...doc,
+      notes: "# Заметки\n\n- [ ] шаг",
+      folderId: "folder_local",
+    };
+    const parsed = parseDiagramJson(exportDiagramJson(withMeta));
+    expect(parsed.notes).toBe(withMeta.notes);
+    // Folder ids are local to the receiving BB instance.
+    expect(parsed.folderId).toBeNull();
+    expect(parsed.nodes).toEqual(doc.nodes);
   });
 
   it("fills missing optional fields", () => {

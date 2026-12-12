@@ -4,6 +4,7 @@ import { Icon } from "@/components/ui/icon";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../../server.ts";
 import { formatHomePathForDisplay } from "@/lib/utils";
+import { ActionTooltip } from "./Tooltip.tsx";
 import type { ExportPayload } from "../save-file.ts";
 
 interface Listing {
@@ -134,27 +135,33 @@ export function DiskSaveModal({
               {payload.fileName} · {payload.mimeType}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={busy}
-            aria-label="Закрыть"
-            className="grid size-8 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-          >
-            <Icon name="X" className="size-4" />
-          </button>
+          <ActionTooltip label={busy ? "Дождитесь окончания сохранения" : "Закрыть окно"}>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={busy}
+              aria-label="Закрыть"
+              className="grid size-8 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+            >
+              <Icon name="X" className="size-4" />
+            </button>
+          </ActionTooltip>
         </div>
 
         <div className="flex flex-wrap gap-1.5 border-b border-border px-4 py-2">
           {(listing?.shortcuts ?? []).map((shortcut) => (
-            <button
+            <ActionTooltip
               key={shortcut.id}
-              type="button"
-              onClick={() => void load(shortcut.path)}
-              className="cursor-pointer rounded-md border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+              label={`Открыть папку: ${shortcut.label}`}
             >
-              {shortcut.label}
-            </button>
+              <button
+                type="button"
+                onClick={() => void load(shortcut.path)}
+                className="cursor-pointer rounded-md border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                {shortcut.label}
+              </button>
+            </ActionTooltip>
           ))}
         </div>
 
@@ -171,25 +178,31 @@ export function DiskSaveModal({
 
           <div className="divide-y divide-border overflow-hidden rounded-lg border border-border">
             {listing?.parentDir != null ? (
-              <button
-                type="button"
-                onClick={() => void load(listing.parentDir ?? undefined)}
-                className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-sm hover:bg-muted"
-              >
-                <Icon name="ArrowUp" className="size-4 text-muted-foreground" />
-                Наверх
-              </button>
+              <ActionTooltip label="Перейти в родительскую папку">
+                <button
+                  type="button"
+                  onClick={() => void load(listing.parentDir ?? undefined)}
+                  className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-sm hover:bg-muted"
+                >
+                  <Icon name="ArrowUp" className="size-4 text-muted-foreground" />
+                  Наверх
+                </button>
+              </ActionTooltip>
             ) : null}
             {(listing?.directories ?? []).map((directory) => (
-              <button
+              <ActionTooltip
                 key={directory}
-                type="button"
-                onClick={() => void load(directory)}
-                className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-sm hover:bg-muted"
+                label={`Открыть папку «${baseName(directory)}»`}
               >
-                <Icon name="Folder" className="size-4 shrink-0 text-muted-foreground" />
-                <span className="truncate">{baseName(directory)}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => void load(directory)}
+                  className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-sm hover:bg-muted"
+                >
+                  <Icon name="Folder" className="size-4 shrink-0 text-muted-foreground" />
+                  <span className="truncate">{baseName(directory)}</span>
+                </button>
+              </ActionTooltip>
             ))}
             {listing !== null && listing.directories.length === 0 ? (
               <div className="px-3 py-3 text-xs text-muted-foreground">
@@ -229,31 +242,37 @@ export function DiskSaveModal({
             </p>
           )}
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                onBrowserDownload(payload);
-                onClose();
-              }}
-            >
-              <Icon name="Download" className="size-4" />
-              Скачать через браузер
-            </Button>
-            <div className="flex items-center gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={onClose} disabled={busy}>
-                Отмена
-              </Button>
+            <ActionTooltip label="Обычное скачивание браузером, без выбора папки на сервере">
               <Button
                 type="button"
+                variant="ghost"
                 size="sm"
-                onClick={() => void save()}
-                disabled={busy || listing === null || fileName.trim() === ""}
+                onClick={() => {
+                  onBrowserDownload(payload);
+                  onClose();
+                }}
               >
-                <Icon name="HardDriveDownload" className="size-4" />
-                {busy ? "Сохранение…" : "Сохранить сюда"}
+                <Icon name="Download" className="size-4" />
+                Скачать через браузер
               </Button>
+            </ActionTooltip>
+            <div className="flex items-center gap-2">
+              <ActionTooltip label="Закрыть без сохранения">
+                <Button type="button" variant="outline" size="sm" onClick={onClose} disabled={busy}>
+                  Отмена
+                </Button>
+              </ActionTooltip>
+              <ActionTooltip label="Записать файл в выбранную папку">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void save()}
+                  disabled={busy || listing === null || fileName.trim() === ""}
+                >
+                  <Icon name="HardDriveDownload" className="size-4" />
+                  {busy ? "Сохранение…" : "Сохранить сюда"}
+                </Button>
+              </ActionTooltip>
             </div>
           </div>
         </div>

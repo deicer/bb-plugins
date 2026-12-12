@@ -5,7 +5,11 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import plugin from "../server.ts";
 import { createDefaultDiagram } from "../src/graph.ts";
-import type { DiagramDocument, DiagramSummary } from "../src/types.ts";
+import type {
+  DiagramDocument,
+  DiagramFolder,
+  DiagramSummary,
+} from "../src/types.ts";
 
 type Host = ReturnType<typeof createFakePluginHost>;
 
@@ -85,8 +89,12 @@ describe("diagram storage RPC", () => {
     );
     expect(deleted.removed).toBe(true);
     expect(
-      await callRpc<{ diagrams: DiagramSummary[] }>(host, "diagrams_list", null),
-    ).toEqual({ diagrams: [] });
+      await callRpc<{ diagrams: DiagramSummary[]; folders: unknown[] }>(
+        host,
+        "diagrams_list",
+        null,
+      ),
+    ).toEqual({ diagrams: [], folders: [] });
     await expect(
       callRpc(host, "diagrams_get", { id: "diag_test" }),
     ).rejects.toThrow(/не найдена/u);
@@ -248,5 +256,82 @@ describe("disk RPC", () => {
         encoding: "utf8",
       }),
     ).rejects.toThrow(/расширение/u);
+  });
+});
+
+describe("folder RPC", () => {
+  it("creates, renames and deletes folders and moves diagrams", async () => {
+    const host = await setup();
+    const created = await callRpc<{ folder: DiagramFolder }>(
+      host,
+      "folders_create",
+      { name: "Работа" },
+    );
+    expect(created.folder.name).toBe("Работа");
+
+    const doc = createDefaultDiagram("В папке", "diag_folder_doc");
+    await callRpc(host, "diagrams_save", { diagram: doc });
+
+    const moved = await callRpc<{ diagram: DiagramDocument }>(
+      host,
+      "diagrams_move_folder",
+      { id: "diag_folder_doc", folderId: created.folder.id },
+    );
+    expect(moved.diagram.folderId).toBe(created.folder.id);
+
+    const listed = await callRpc<{
+      diagrams: DiagramSummary[];
+      folders: DiagramFolder[];
+    }>(host, "diagrams_list", null);
+    expect(listed.folders).toHaveLength(1);
+    expect(listed.diagrams[0]?.folderId).toBe(created.folder.id);
+
+    const renamed = await callRpc<{ folder: DiagramFolder }>(
+      host,
+      "folders_rename",
+      { id: created.folder.id, name: "Проект" },
+    );
+    expect(renamed.folder.name).toBe("Проект");
+
+    await expect(
+      callRpc(host, "diagrams_move_folder", {
+        id: "diag_folder_doc",
+        folderId: "folder_missing",
+      }),
+    ).rejects.toThrow(/Папка не найдена/u);
+    await expect(
+      callRpc(host, "folders_rename", { id: "missing", name: "Нет" }),
+    ).rejects.toThrow(/Папка не найдена/u);
+
+    expect(
+      await callRpc<{ removed: boolean }>(host, "folders_delete", {
+        id: created.folder.id,
+      }),
+    ).toEqual({ removed: true });
+
+    const after = await callRpc<{
+      diagrams: DiagramSummary[];
+      folders: DiagramFolder[];
+    }>(host, "diagrams_list", null);
+    expect(after.folders).toEqual([]);
+    // The diagram survived and moved back to the root.
+    const stillThere = await callRpc<{ diagram: DiagramDocument }>(
+      host,
+      "diagrams_get",
+      { id: "diag_folder_doc" },
+    );
+    expect(stillThere.diagram.folderId).toBeNull();
+
+    const actions = host.harness.inspection.realtimeSignals
+      .filter((signal) => signal.channel === "diagrams-changed")
+      .map((signal) => (signal.payload as { action?: string }).action);
+    expect(actions).toEqual(
+      expect.arrayContaining([
+        "folder-created",
+        "moved",
+        "folder-renamed",
+        "folder-deleted",
+      ]),
+    );
   });
 });

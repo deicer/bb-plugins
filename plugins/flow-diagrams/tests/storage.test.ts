@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  createFolder,
   deleteDiagram,
+  deleteFolder,
   diagramKey,
   getDiagram,
   listDiagrams,
+  listFolders,
+  moveDiagramToFolder,
+  renameFolder,
   saveDiagram,
   type KvLike,
 } from "../src/storage.ts";
@@ -154,5 +159,104 @@ describe("deleteDiagram", () => {
   it("reports an unknown id as not removed", async () => {
     const kv = memoryKv();
     expect(await deleteDiagram(kv, "missing")).toBe(false);
+  });
+});
+
+describe("folders", () => {
+  it("creates, lists and renames folders", async () => {
+    const kv = memoryKv();
+    const work = await createFolder(kv, "  Работа  ");
+    const home = await createFolder(kv, "Дом");
+    expect(work.name).toBe("Работа");
+    expect((await listFolders(kv)).map((folder) => folder.name)).toEqual([
+      "Дом",
+      "Работа",
+    ]);
+
+    const renamed = await renameFolder(kv, work.id, "Проект");
+    expect(renamed?.name).toBe("Проект");
+    expect(await renameFolder(kv, "missing", "Никак")).toBeNull();
+    await expect(createFolder(kv, "   ")).rejects.toThrow(/пустым/u);
+    await expect(renameFolder(kv, home.id, "")).rejects.toThrow(/пустым/u);
+    // Still sorted by name after the rename.
+    expect((await listFolders(kv)).map((folder) => folder.name)).toEqual([
+      "Дом",
+      "Проект",
+    ]);
+  });
+
+  it("returns [] for a corrupted folder row", async () => {
+    const kv = memoryKv();
+    kv.map.set("diagrams:folders", "definitely not an array");
+    expect(await listFolders(kv)).toEqual([]);
+  });
+
+  it("moves a diagram into a folder and back to the root", async () => {
+    const kv = memoryKv();
+    const folder = await createFolder(kv, "Работа");
+    await saveDiagram(kv, doc("diag_move", 1));
+
+    const moved = await moveDiagramToFolder(kv, "diag_move", folder.id);
+    expect(moved?.folderId).toBe(folder.id);
+    expect((await getDiagram(kv, "diag_move"))?.folderId).toBe(folder.id);
+    expect(
+      (await listDiagrams(kv)).find((entry) => entry.id === "diag_move")
+        ?.folderId,
+    ).toBe(folder.id);
+
+    const rooted = await moveDiagramToFolder(kv, "diag_move", null);
+    expect(rooted?.folderId).toBeNull();
+
+    await expect(
+      moveDiagramToFolder(kv, "diag_move", "folder_missing"),
+    ).rejects.toThrow(/Папка не найдена/u);
+    expect(await moveDiagramToFolder(kv, "missing", null)).toBeNull();
+  });
+
+  it("deleting a folder moves its diagrams to the root and never deletes them", async () => {
+    const kv = memoryKv();
+    const folder = await createFolder(kv, "Работа");
+    await saveDiagram(kv, { ...doc("diag_in_folder", 1), folderId: folder.id });
+    await saveDiagram(kv, doc("diag_root", 2));
+
+    expect(await deleteFolder(kv, folder.id)).toBe(true);
+    expect(await listFolders(kv)).toEqual([]);
+
+    const kept = await getDiagram(kv, "diag_in_folder");
+    expect(kept).not.toBeNull();
+    expect(kept?.folderId).toBeNull();
+    const listed = await listDiagrams(kv);
+    expect(listed.map((entry) => entry.id).sort()).toEqual([
+      "diag_in_folder",
+      "diag_root",
+    ]);
+    expect(
+      listed.find((entry) => entry.id === "diag_in_folder")?.folderId,
+    ).toBeNull();
+    expect(await deleteFolder(kv, folder.id)).toBe(false);
+  });
+
+  it("coerces a folder deleted while a save was in flight", async () => {
+    const kv = memoryKv();
+    const folder = await createFolder(kv, "Исчезнет");
+    await deleteFolder(kv, folder.id);
+    const saved = await saveDiagram(kv, {
+      ...doc("diag_orphan", 1),
+      folderId: folder.id,
+    });
+    expect(saved.folderId).toBeNull();
+    expect((await getDiagram(kv, "diag_orphan"))?.folderId).toBeNull();
+  });
+
+  it("reads documents stored before V2 without folderId/notes", async () => {
+    const kv = memoryKv();
+    const legacy = doc("diag_legacy", 1);
+    const { folderId: _folderId, notes: _notes, ...withoutV2 } = legacy;
+    kv.map.set(diagramKey("diag_legacy"), withoutV2);
+    const parsed = await getDiagram(kv, "diag_legacy");
+    expect(parsed?.folderId).toBeNull();
+    expect(parsed?.notes).toBe("");
+    const listed = await listDiagrams(kv);
+    expect(listed[0]).toMatchObject({ id: "diag_legacy", folderId: null });
   });
 });

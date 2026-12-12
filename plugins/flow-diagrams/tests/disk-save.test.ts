@@ -101,8 +101,8 @@ describe("saveFileToDisk", () => {
     expect(await readFile(result.savedPath)).toEqual(bytes);
   });
 
-  it("accepts .puml, .mmd and .json", async () => {
-    for (const fileName of ["a.puml", "b.mmd", "c.json"]) {
+  it("accepts .puml, .mmd, .json and .md", async () => {
+    for (const fileName of ["a.puml", "b.mmd", "c.json", "d.md"]) {
       const result = await saveFileToDisk({ dirPath: workDir, fileName, content: "x" });
       expect(result.bytes).toBe(1);
     }
