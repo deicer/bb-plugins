@@ -9,7 +9,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import type { rpcContract } from "./server.ts";
 import {
@@ -66,7 +66,7 @@ type SaveStatus = "idle" | "saving" | "saved" | "error";
 const EXPORTS: ReadonlyArray<{
   format: ExportFormat;
   label: string;
-  icon: string;
+  icon: IconName;
   hint: string;
 }> = [
   { format: "svg", label: "SVG", icon: "FileImage", hint: "Векторная схема .svg" },
@@ -147,6 +147,38 @@ function prefersDesktopPanel(): boolean {
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
     window.matchMedia("(min-width: 1024px)").matches
+  );
+}
+
+/**
+ * Plugin glyph: one rounded block forking into two parallel blocks. Drawn with
+ * `currentColor` and explicit stroke width so it stays crisp at 16–20 px in
+ * BB's rail and header.
+ */
+export function FlowDiagramsLogo({ className }: { className?: string }) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width="24"
+      height="24"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.9}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+      focusable="false"
+    >
+      <rect x="6" y="2" width="12" height="6" rx="2" />
+      <path d="M12 8v5" />
+      <path d="M5 13h14" />
+      <path d="M5 13v3" />
+      <path d="M19 13v3" />
+      <rect x="2" y="16" width="6" height="6" rx="1.6" />
+      <rect x="16" y="16" width="6" height="6" rx="1.6" />
+    </svg>
   );
 }
 
@@ -1790,10 +1822,15 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
 }
 
 export default definePluginApp((app) => {
+  // Real SVG instead of a host glyph name, so the rail never shows a fallback.
+  app.experimental_icons.register({
+    name: "flow-diagrams/logo",
+    component: FlowDiagramsLogo,
+  });
   app.slots.navPanel({
     id: "diagrams",
     title: "Диаграммы",
-    icon: "Network",
+    icon: "flow-diagrams/logo",
     path: PANEL_PATH,
     component: DiagramsPage,
   });

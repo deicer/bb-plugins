@@ -14,7 +14,7 @@
     "name": "Диаграммы",
     "description": "Редактор блок-схем в BB: быстрые ветвления по «+», перетаскивание, экспорт в UML (PlantUML/Mermaid) и сохранение на диск.",
     "branding": {
-      "icon": "Network"
+      "icon": "GitBranch"
     },
     "server": "./server.ts",
     "app": "./app.tsx"
@@ -26,6 +26,7 @@
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.5.0",
+    "lucide-react": "^1.91.0",
     "zod": "^4.6.5"
   },
   "devDependencies": {

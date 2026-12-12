@@ -18,13 +18,12 @@ const FORMATS: ReadonlyArray<{
   kind: FormatKind;
   label: string;
   tooltip: string;
-  icon: string;
 }> = [
-  { kind: "heading", label: "H2", tooltip: "Заголовок второго уровня", icon: "Heading2" },
-  { kind: "bold", label: "B", tooltip: "Жирный текст (**текст**)", icon: "Bold" },
-  { kind: "list", label: "•", tooltip: "Маркированный список", icon: "List" },
-  { kind: "checklist", label: "☑", tooltip: "Чек-лист с кликабельными пунктами", icon: "ListChecks" },
-  { kind: "code", label: "</>", tooltip: "Блок кода", icon: "Code2" },
+  { kind: "heading", label: "H2", tooltip: "Заголовок второго уровня" },
+  { kind: "bold", label: "B", tooltip: "Жирный текст (**текст**)" },
+  { kind: "list", label: "•", tooltip: "Маркированный список" },
+  { kind: "checklist", label: "☑", tooltip: "Чек-лист с кликабельными пунктами" },
+  { kind: "code", label: "</>", tooltip: "Блок кода" },
 ];
 
 export interface NotesDrawerProps {

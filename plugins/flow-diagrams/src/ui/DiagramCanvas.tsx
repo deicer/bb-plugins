@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
-import { Icon } from "@/components/ui/icon";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { documentBounds, type NodePatch } from "../graph.ts";
 import { ActionTooltip } from "./Tooltip.tsx";
@@ -36,10 +36,20 @@ const COLOR_DOTS: Record<NodeColor, string> = {
   purple: "bg-violet-400 border-violet-500",
 };
 
-const SHAPES: Array<{ kind: NodeKind; icon: string; title: string; hint: string }> = [
+const SHAPES: Array<{
+  kind: NodeKind;
+  icon: IconName;
+  title: string;
+  hint: string;
+}> = [
   { kind: "process", icon: "Square", title: "Блок", hint: "Обычный блок процесса" },
   { kind: "decision", icon: "Diamond", title: "Условие", hint: "Ромб условия с ветками" },
-  { kind: "terminal", icon: "Pill", title: "Старт / конец", hint: "Начало или конец сценария" },
+  {
+    kind: "terminal",
+    icon: "TerminalShape",
+    title: "Старт / конец",
+    hint: "Начало или конец сценария",
+  },
   { kind: "note", icon: "StickyNote", title: "Заметка", hint: "Заметка к схеме" },
 ];
 
