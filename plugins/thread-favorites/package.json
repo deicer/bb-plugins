@@ -1,0 +1,46 @@
+{
+  "name": "bb-plugin-thread-favorites",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "bb-plugin"
+  ],
+  "description": "Избранные чаты: секция «Избранное» над «Треды» и приоритет избранных чатов внутри проектов.",
+  "engines": {
+    "bb": ">=0.49",
+    "bbPluginSdk": ">=0.6.157",
+    "node": ">=22.18.0"
+  },
+  "bb": {
+    "name": "Избранное",
+    "description": "Добавляйте чаты в избранное: они выводятся в секции «Избранное» над «Треды» и первыми внутри своего проекта.",
+    "branding": {
+      "icon": "Star"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "scripts": {
+    "build": "bb plugin build .",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test server.test.ts"
+  },
+  "dependencies": {
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.157",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "better-sqlite3": "^12.0.0",
+    "cron-parser": "^5.5.0",
+    "hono": "^4.11.9",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.7.0"
+  }
+}
