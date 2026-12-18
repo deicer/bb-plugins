@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildExportPayload,
+  copyPngToClipboard,
   fileSlug,
   tryNativeSaveFilePicker,
 } from "../src/save-file.ts";
@@ -153,5 +154,100 @@ describe("tryNativeSaveFilePicker", () => {
     const payload = await buildExportPayload(doc, "svg");
     await expect(tryNativeSaveFilePicker(payload)).rejects.toThrow(/disk full/u);
     expect(abort).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("PNG clipboard export", () => {
+  /** Minimal browser pieces `svgToPngBlob` needs, without a real canvas. */
+  function installPngDom(): void {
+    class FakeImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      decoding = "";
+      naturalWidth = 800;
+      naturalHeight = 600;
+      set src(_value: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    const context = { scale: () => undefined, drawImage: () => undefined };
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: () => context,
+      toBlob: (callback: (blob: Blob | null) => void) => {
+        callback(new Blob(["png-bytes"], { type: "image/png" }));
+      },
+    };
+    Object.assign(globalThis, {
+      Image: FakeImage,
+      document: { createElement: () => canvas },
+    });
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete (globalThis as { Image?: unknown }).Image;
+    delete (globalThis as { document?: unknown }).document;
+    delete (globalThis as { ClipboardItem?: unknown }).ClipboardItem;
+  });
+
+  it("builds a png-transparent payload with a transparent SVG", async () => {
+    installPngDom();
+    const payload = await buildExportPayload(doc, "png-transparent", "light");
+    expect(payload.fileName).toBe("shema-transparent.png");
+    expect(payload.mimeType).toBe("image/png");
+    expect(payload.extension).toBe(".png");
+    expect(payload.encoding).toBe("base64");
+    expect(payload.content).toBeInstanceOf(Blob);
+    expect((payload.content as Blob).type).toBe("image/png");
+    // One shared base64 encoder: the bytes decode back exactly.
+    expect(Buffer.from(payload.rpcContent, "base64").toString("utf8")).toBe(
+      "png-bytes",
+    );
+  });
+
+  it("keeps the plain png filename without the suffix", async () => {
+    installPngDom();
+    const payload = await buildExportPayload(doc, "png", "dark");
+    expect(payload.fileName).toBe("shema.png");
+  });
+
+  it("writes an image/png ClipboardItem", async () => {
+    installPngDom();
+    const write = vi.fn(async () => undefined);
+    class FakeClipboardItem {
+      static last: Record<string, Blob> | null = null;
+      constructor(items: Record<string, Blob>) {
+        FakeClipboardItem.last = items;
+      }
+    }
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    vi.stubGlobal("navigator", { clipboard: { write } });
+
+    await copyPngToClipboard(doc, { theme: "dark", transparent: true });
+    expect(write).toHaveBeenCalledTimes(1);
+    const items = FakeClipboardItem.last as Record<string, Blob> | null;
+    expect(Object.keys(items ?? {})).toEqual(["image/png"]);
+    expect(items?.["image/png"]).toBeInstanceOf(Blob);
+    expect(items?.["image/png"]?.type).toBe("image/png");
+  });
+
+  it("explains clearly when the clipboard API is unavailable", async () => {
+    vi.stubGlobal("navigator", {});
+    await expect(
+      copyPngToClipboard(doc, { theme: "light" }),
+    ).rejects.toThrow(
+      "Копирование PNG не поддерживается в этом браузере — используйте «Сохранить PNG»",
+    );
+  });
+
+  it("explains clearly when ClipboardItem is missing", async () => {
+    const write = vi.fn(async () => undefined);
+    vi.stubGlobal("navigator", { clipboard: { write } });
+    await expect(
+      copyPngToClipboard(doc, { theme: "light" }),
+    ).rejects.toThrow(/не поддерживается в этом браузере/u);
+    expect(write).not.toHaveBeenCalled();
   });
 });

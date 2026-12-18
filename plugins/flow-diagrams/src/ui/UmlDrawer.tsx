@@ -117,7 +117,11 @@ export function UmlDrawer({ doc, onSave }: UmlDrawerProps) {
         </p>
       )}
 
-      <pre className="min-h-0 flex-1 overflow-auto whitespace-pre p-3 font-mono text-[11px] leading-relaxed text-foreground">
+      <pre
+        tabIndex={-1}
+        data-flow-no-canvas-select-all=""
+        className="min-h-0 flex-1 overflow-auto whitespace-pre p-3 font-mono text-[11px] leading-relaxed text-foreground outline-none"
+      >
         {code}
       </pre>
 

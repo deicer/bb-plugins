@@ -1,4 +1,15 @@
 import {
+  ASSET_NAME_RE,
+  MAX_ASSET_BYTES,
+  bytesToBase64,
+  decodeImageBase64,
+  detectImageMime,
+  EXTENSION_FOR_MIME,
+  isAllowedImageMime,
+  validateAssetName,
+  type AllowedImageMime,
+} from "./assets.ts";
+import {
   type DiagramDocument,
   type DiagramFolder,
   type DiagramSummary,
@@ -22,6 +33,16 @@ export interface KvLike {
 }
 
 const INDEX_KEY = "diagrams:index";
+const ASSET_PREFIX = "asset:";
+const ASSET_CHUNK_MARKER = ":chunk:";
+/**
+ * Host limit is 256 KB per KV value (JSON-encoded), so a 5 MB image can never
+ * fit into one key: the base64 payload is split into 180 000-char chunks and
+ * `asset:<name>` holds only a tiny manifest. 180 000 chars ≈ 180 KB of JSON.
+ */
+export const KV_ASSET_CHUNK_CHARS = 180_000;
+/** Base64 characters a 5 MB image needs; used to bound a manifest's chunks. */
+const MAX_ENCODED_ASSET_CHARS = Math.ceil(MAX_ASSET_BYTES / 3) * 4;
 const NOTES_INDEX_KEY = "diagrams:notes-index";
 const FOLDERS_KEY = "diagrams:folders";
 const NOTE_PREFIX = "note:";
@@ -471,4 +492,161 @@ export async function deleteDiagram(
     }
     return docExisted || hadEntry;
   });
+}
+
+function manifestChunkKey(name: string, index: number): string {
+  return `${ASSET_PREFIX}${name}${ASSET_CHUNK_MARKER}${index}`;
+}
+
+interface AssetRow {
+  mime?: unknown;
+  dataBase64?: unknown;
+  chunks?: unknown;
+  bytes?: unknown;
+}
+
+/**
+ * Every stored image name, read from the real `asset:` keys.
+ *
+ * The listing is a direct scan instead of a capped index row: an index could
+ * silently drop older names (and `migrateStore` with it), while `kv.list` is
+ * exact and self-healing by construction.
+ */
+export async function listAssets(kv: KvLike): Promise<string[]> {
+  const keys = await kv.list(ASSET_PREFIX);
+  const names = new Set<string>();
+  for (const key of keys) {
+    // Chunk keys belong to a manifest and are never listed on their own.
+    if (key.includes(ASSET_CHUNK_MARKER)) continue;
+    const name = key.slice(ASSET_PREFIX.length);
+    if (ASSET_NAME_RE.test(name)) names.add(name);
+  }
+  return [...names].sort((a, b) => a.localeCompare(b, "en"));
+}
+
+/** Chunks already stored for a name, so a rewrite never leaves orphans. */
+async function previousChunkCount(kv: KvLike, name: string): Promise<number> {
+  const raw = await kv.get<unknown>(`${ASSET_PREFIX}${name}`);
+  if (typeof raw !== "object" || raw === null) return 0;
+  const chunks = (raw as AssetRow).chunks;
+  return typeof chunks === "number" && Number.isInteger(chunks) && chunks > 0
+    ? chunks
+    : 0;
+}
+
+/**
+ * Stores one validated image. A single KV value cannot exceed 256 KB, so the
+ * base64 payload is chunked and `asset:<name>` keeps `{ mime, chunks, bytes }`.
+ * An explicit `fileName` is reused verbatim, so Markdown links survive a
+ * KV→disk→KV migration.
+ */
+export async function saveAsset(
+  kv: KvLike,
+  bytes: Uint8Array,
+  mime: AllowedImageMime,
+  fileName?: string,
+): Promise<{ fileName: string; mime: AllowedImageMime; bytes: number }> {
+  if (bytes.length === 0) throw new Error("Пустой файл изображения");
+  if (bytes.length > MAX_ASSET_BYTES) throw new Error("Файл больше 5 МБ");
+  const detected = detectImageMime(bytes);
+  if (detected === null) {
+    throw new Error("Это не PNG, JPEG, WebP или GIF: такие файлы хранить нельзя");
+  }
+  if (detected !== mime) {
+    throw new Error("Формат изображения не совпадает с содержимым");
+  }
+  const name =
+    fileName === undefined
+      ? `img_${Date.now().toString(36)}_${Math.random()
+          .toString(36)
+          .slice(2, 8)}.${EXTENSION_FOR_MIME[detected]}`
+      : validateAssetName(fileName);
+
+  const dataBase64 = bytesToBase64(bytes);
+  const chunks: string[] = [];
+  for (let index = 0; index < dataBase64.length; index += KV_ASSET_CHUNK_CHARS) {
+    chunks.push(dataBase64.slice(index, index + KV_ASSET_CHUNK_CHARS));
+  }
+
+  return withIndexLock(kv, async () => {
+    const stale = await previousChunkCount(kv, name);
+    const written: number[] = [];
+    try {
+      for (let index = 0; index < chunks.length; index += 1) {
+        await kv.set(manifestChunkKey(name, index), chunks[index]);
+        written.push(index);
+      }
+      await kv.set(`${ASSET_PREFIX}${name}`, {
+        mime: detected,
+        chunks: chunks.length,
+        bytes: bytes.length,
+      });
+    } catch (error) {
+      // A half-written asset must never look readable: drop every chunk.
+      for (const index of written) {
+        await kv.delete(manifestChunkKey(name, index)).catch(() => undefined);
+      }
+      await kv.delete(`${ASSET_PREFIX}${name}`).catch(() => undefined);
+      throw error;
+    }
+    // An overwrite with fewer chunks must not leave stale payload keys behind.
+    for (let index = chunks.length; index < stale; index += 1) {
+      await kv.delete(manifestChunkKey(name, index)).catch(() => undefined);
+    }
+    return { fileName: name, mime: detected, bytes: bytes.length };
+  });
+}
+
+export async function readAsset(
+  kv: KvLike,
+  fileName: string,
+): Promise<{ dataBase64: string; mime: AllowedImageMime } | null> {
+  const name = validateAssetName(fileName);
+  const raw = await kv.get<unknown>(`${ASSET_PREFIX}${name}`);
+  if (typeof raw !== "object" || raw === null) return null;
+  const row = raw as AssetRow;
+
+  // Rows written before chunking keep working: a single `dataBase64` string.
+  if (typeof row.dataBase64 === "string") {
+    const legacy = validateStoredBase64(row.dataBase64, row.mime);
+    return legacy;
+  }
+
+  if (!isAllowedImageMime(row.mime)) return null;
+  const chunks = row.chunks;
+  if (
+    typeof chunks !== "number" ||
+    !Number.isInteger(chunks) ||
+    chunks < 1 ||
+    chunks * KV_ASSET_CHUNK_CHARS > MAX_ENCODED_ASSET_CHARS + KV_ASSET_CHUNK_CHARS
+  ) {
+    return null;
+  }
+  const parts: string[] = [];
+  for (let index = 0; index < chunks; index += 1) {
+    const chunk = await kv.get<unknown>(manifestChunkKey(name, index));
+    if (typeof chunk !== "string") return null;
+    parts.push(chunk);
+  }
+  return validateStoredBase64(parts.join(""), row.mime);
+}
+
+/**
+ * Decodes a stored payload and re-verifies its magic bytes, so a corrupted or
+ * oversized row never reaches the renderer.
+ */
+function validateStoredBase64(
+  dataBase64: string,
+  mime: unknown,
+): { dataBase64: string; mime: AllowedImageMime } | null {
+  if (!isAllowedImageMime(mime)) return null;
+  const decoded = (() => {
+    try {
+      return decodeImageBase64(dataBase64);
+    } catch {
+      return null;
+    }
+  })();
+  if (decoded === null || decoded.mime !== mime) return null;
+  return { dataBase64, mime };
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent, ReactElement } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -12,22 +12,45 @@ import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import type { rpcContract } from "./server.ts";
+import type { BacklinkHit } from "./src/backlinks.ts";
+import {
+  ALLOWED_IMAGE_MIMES,
+  MAX_ASSET_BYTES,
+  bytesToBase64,
+  relativeAssetSrc,
+} from "./src/assets.ts";
 import {
   addChildNode,
+  addFrame,
   addFreeNode,
   autoLayout,
   connectNodes,
   createDefaultDiagram,
   deleteEdge,
+  deleteFrame,
   deleteNode,
-  moveNode,
+  deleteNodes,
+  duplicateNodes,
+  moveFrameWithNodes,
+  moveNodes,
   newDiagramId,
+  pasteClipboard,
+  resizeFrame,
+  setDiagramSpacing,
   updateEdge,
+  updateFrame,
   updateNode,
+  updateNodes,
 } from "./src/graph.ts";
-import { toggleMarkdownCheckbox } from "./src/markdown.ts";
+import {
+  type WikiTarget,
+  resolveWikiTarget,
+  toggleMarkdownCheckbox,
+} from "./src/markdown.ts";
+import type { SearchHit } from "./src/search.ts";
 import {
   buildExportPayload,
+  copyPngToClipboard,
   type ExportFormat,
   type ExportPayload,
   fileSlug,
@@ -36,8 +59,12 @@ import {
 } from "./src/save-file.ts";
 import {
   type DiagramDocument,
+  type DiagramEdge,
   type DiagramFolder,
+  type DiagramNode,
+  type DiagramSpacing,
   type DiagramSummary,
+  type NodeLinkTarget,
   type NoteDocument,
   type NoteSummary,
   summarizeDiagram,
@@ -51,6 +78,7 @@ import {
   type NotesMode,
   type RightPanel,
 } from "./src/ui/NotesDrawer.tsx";
+import { SearchModal } from "./src/ui/SearchModal.tsx";
 import { ActionTooltip } from "./src/ui/Tooltip.tsx";
 import {
   StandaloneNoteEditor,
@@ -65,8 +93,44 @@ import {
 const PANEL_PATH = "diagrams";
 const HISTORY_LIMIT = 50;
 const AUTOSAVE_DELAY_MS = 700;
+/** Realtime bursts (autosave + rename) must not rescan the store per event. */
+const BACKLINKS_REFRESH_DEBOUNCE_MS = 400;
 const REMOTE_RELOAD_GUARD_MS = 1_500;
 const DELETE_CONFIRM_MS = 4_000;
+
+const SPACING_LABELS: Record<DiagramSpacing, string> = {
+  compact: "Плотно",
+  normal: "Обычно",
+  relaxed: "Свободно",
+};
+
+const SPACING_SIZES: Record<DiagramSpacing, string> = {
+  compact: "28×36",
+  normal: "56×72",
+  relaxed: "84×104",
+};
+
+const SPACING_ICONS: Record<DiagramSpacing, IconName> = {
+  compact: "FoldVertical",
+  normal: "SlidersHorizontal",
+  relaxed: "UnfoldVertical",
+};
+
+/** One click from the default immediately compresses the diagram. */
+const NEXT_SPACING: Record<DiagramSpacing, DiagramSpacing> = {
+  normal: "compact",
+  compact: "relaxed",
+  relaxed: "normal",
+};
+
+function nextSpacing(current: DiagramSpacing): DiagramSpacing {
+  return NEXT_SPACING[current] ?? "normal";
+}
+
+function spacingTooltip(current: DiagramSpacing): string {
+  const next = nextSpacing(current);
+  return `Интервал между блоками: ${SPACING_LABELS[current]} (${SPACING_SIZES[current]} px). Нажмите для «${SPACING_LABELS[next]}»`;
+}
 
 interface EditorState {
   doc: DiagramDocument;
@@ -84,6 +148,12 @@ const EXPORTS: ReadonlyArray<{
 }> = [
   { format: "svg", label: "SVG", icon: "FileImage", hint: "Векторная схема .svg" },
   { format: "png", label: "PNG (2×)", icon: "Image", hint: "Растровая схема .png в 2×" },
+  {
+    format: "png-transparent",
+    label: "PNG (прозрачный фон, 2×)",
+    icon: "Image",
+    hint: "Растровая схема без фона .png в 2×",
+  },
   {
     format: "puml-activity",
     label: "PlantUML Activity",
@@ -121,6 +191,18 @@ const EXPORTS: ReadonlyArray<{
     hint: "Документ для повторного импорта",
   },
 ];
+
+/**
+ * Shortcut matcher that works on non-Latin layouts: `⌘C` reports `key: "с"` on
+ * the Russian ЙЦУКЕН layout but always `code: "KeyC"`.
+ */
+function isShortcutKey(
+  event: KeyboardEvent,
+  code: string,
+  letter: string,
+): boolean {
+  return event.code === code || event.key.toLowerCase() === letter;
+}
 
 function reportMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
@@ -161,6 +243,66 @@ function prefersDesktopPanel(): boolean {
     typeof window.matchMedia === "function" &&
     window.matchMedia("(min-width: 1024px)").matches
   );
+}
+
+const LEFT_PANEL_STORAGE_KEY = "bb:flow-diagrams:left-open";
+const RIGHT_PANEL_STORAGE_KEY = "bb:flow-diagrams:right-panel";
+
+/** localStorage may be blocked (private mode, sandbox) — never throw. */
+function readStoredPanel(key: string): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredPanel(key: string, value: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Storage unavailable: the panel state simply stays in memory.
+  }
+}
+
+function readInitialLeftPanelOpen(): boolean {
+  // Only the desktop layout consumes this value, so the default is "open"
+  // regardless of the current viewport: a phone that later widens must show
+  // the sidebar instead of a stale persisted "0".
+  return readStoredPanel(LEFT_PANEL_STORAGE_KEY) !== "0";
+}
+
+function readInitialRightPanel(): RightPanel {
+  const stored = readStoredPanel(RIGHT_PANEL_STORAGE_KEY);
+  if (stored === "none" || stored === "notes" || stored === "uml") {
+    return stored;
+  }
+  return prefersDesktopPanel() ? "notes" : "none";
+}
+
+/** True below a breakpoint, where a panel turns into an overlay. */
+function useBelowBreakpoint(maxWidth: number): boolean {
+  const [below, setBelow] = useState<boolean>(
+    () => typeof window !== "undefined" && window.innerWidth < maxWidth,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const query =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia(`(max-width: ${maxWidth - 1}px)`)
+        : null;
+    const update = () => setBelow(window.innerWidth < maxWidth);
+    update();
+    query?.addEventListener?.("change", update);
+    window.addEventListener("resize", update);
+    return () => {
+      query?.removeEventListener?.("change", update);
+      window.removeEventListener("resize", update);
+    };
+  }, [maxWidth]);
+  return below;
 }
 
 /**
@@ -208,16 +350,39 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
     null,
   );
   const [storageState, setStorageState] = useState<StorageState | null>(null);
+  /** Bumped on every realtime event so «Ссылаются сюда» refreshes. */
+  const [backlinksRevision, setBacklinksRevision] = useState(0);
   const [storageModalOpen, setStorageModalOpen] = useState(false);
   const [editor, setEditor] = useState<EditorState | null>(null);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
+  const [copyingPng, setCopyingPng] = useState(false);
+  const [pngCopied, setPngCopied] = useState(false);
   const [connectingFrom, setConnectingFrom] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [focusNodeRequest, setFocusNodeRequest] = useState<{
+    nodeId: string;
+    seq: number;
+  } | null>(null);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [error, setError] = useState<string | null>(null);
-  const [rightPanel, setRightPanel] = useState<RightPanel>(() =>
-    prefersDesktopPanel() ? "notes" : "none",
+  const narrowViewport = useBelowBreakpoint(640);
+  const compactRightPanel = useBelowBreakpoint(768);
+
+  // Desktop layout preferences persist; narrow-screen overlays are transient so
+  // a tap on a phone never overwrites the desktop choice (and vice versa).
+  const [desktopRightPanel, setDesktopRightPanel] =
+    useState<RightPanel>(readInitialRightPanel);
+  const [narrowRightPanelState, setNarrowRightPanelState] =
+    useState<RightPanel>("none");
+  const [lastRightPanel, setLastRightPanel] = useState<"notes" | "uml">(() =>
+    desktopRightPanel === "uml" ? "uml" : "notes",
   );
+  const [desktopLeftPanelOpen, setDesktopLeftPanelOpen] = useState<boolean>(
+    readInitialLeftPanelOpen,
+  );
+  const [narrowLeftPanelOpen, setNarrowLeftPanelOpen] = useState(false);
   const [notesMode, setNotesMode] = useState<NotesMode>("edit");
   const [exportOpen, setExportOpen] = useState(false);
   const [savePayload, setSavePayload] = useState<ExportPayload | null>(null);
@@ -253,6 +418,121 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
   const doc = editor?.doc ?? null;
   const docRef = useRef<DiagramDocument | null>(null);
   docRef.current = doc;
+
+  const leftPanelOpen = narrowViewport
+    ? narrowLeftPanelOpen
+    : desktopLeftPanelOpen;
+  const rightPanel: RightPanel = compactRightPanel
+    ? narrowRightPanelState
+    : desktopRightPanel;
+
+  const setLeftPanelOpen = useCallback(
+    (open: boolean) => {
+      if (narrowViewport) {
+        setNarrowLeftPanelOpen(open);
+        // Two backdropped overlays must never stack on a narrow screen.
+        if (open) setNarrowRightPanelState("none");
+        return;
+      }
+      setDesktopLeftPanelOpen(open);
+    },
+    [narrowViewport],
+  );
+
+  const setRightPanel = useCallback(
+    (next: RightPanel) => {
+      if (compactRightPanel) {
+        setNarrowRightPanelState(next);
+        if (next !== "none") setNarrowLeftPanelOpen(false);
+        return;
+      }
+      setDesktopRightPanel(next);
+    },
+    [compactRightPanel],
+  );
+
+  const openRightPanel = useCallback(
+    (next: RightPanel) => {
+      setRightPanel(next);
+      if (next !== "none") setLastRightPanel(next);
+    },
+    [setRightPanel],
+  );
+
+  const toggleRightPanel = useCallback(() => {
+    setRightPanel(rightPanel === "none" ? lastRightPanel : "none");
+  }, [rightPanel, lastRightPanel, setRightPanel]);
+
+  // Only the desktop preference is persisted; overlays stay in memory and a
+  // narrow-screen mount never rewrites the saved desktop layout.
+  useEffect(() => {
+    if (narrowViewport) return;
+    writeStoredPanel(LEFT_PANEL_STORAGE_KEY, desktopLeftPanelOpen ? "1" : "0");
+  }, [narrowViewport, desktopLeftPanelOpen]);
+
+  useEffect(() => {
+    if (compactRightPanel) return;
+    writeStoredPanel(RIGHT_PANEL_STORAGE_KEY, desktopRightPanel);
+  }, [compactRightPanel, desktopRightPanel]);
+
+  // Shrinking the window must never leave a backdrop stuck open.
+  useEffect(() => {
+    if (narrowViewport) setNarrowLeftPanelOpen(false);
+  }, [narrowViewport]);
+
+  useEffect(() => {
+    if (compactRightPanel) setNarrowRightPanelState("none");
+  }, [compactRightPanel]);
+
+  // A bare `Escape` closes the narrow left overlay, but never while an inner
+  // UI (modal, rename, move menu, folder input) owns the key.
+  useEffect(() => {
+    if (!narrowViewport || !leftPanelOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (
+        storageModalOpen ||
+        savePayload !== null ||
+        searchOpen ||
+        exportOpen ||
+        moveMenuFor !== null ||
+        renamingRow !== null ||
+        renamingFolderId !== null ||
+        creatingFolder
+      ) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (
+        target !== null &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      // Claim the key so the same press cannot also reset the canvas.
+      event.preventDefault();
+      setLeftPanelOpen(false);
+    };
+    // Capture phase: the canvas bubble listener mounts first and would clear
+    // the selection before this handler gets to claim the key.
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [
+    narrowViewport,
+    leftPanelOpen,
+    storageModalOpen,
+    savePayload,
+    searchOpen,
+    exportOpen,
+    moveMenuFor,
+    renamingRow,
+    renamingFolderId,
+    creatingFolder,
+    setLeftPanelOpen,
+  ]);
+
   const lastSavedDocRef = useRef<DiagramDocument | null>(null);
   const dirtyRef = useRef(false);
   const loadSeqRef = useRef(0);
@@ -267,6 +547,10 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
   const noteSeqRef = useRef(0);
   const noteLoadSeqRef = useRef(0);
   const noteDebounceTimerRef = useRef<number | null>(null);
+  const backlinksTimerRef = useRef<number | null>(null);
+  const pngCopiedTimerRef = useRef<number | null>(null);
+  const copyingPngRef = useRef(false);
+  const appMountedRef = useRef(true);
   const debounceTimerRef = useRef<number | null>(null);
   const bootstrappedRef = useRef(false);
   const initialSubPathRef = useRef(subPath);
@@ -276,6 +560,12 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
   const rowRenameEscapeRef = useRef(false);
   const rowRenameBusyRef = useRef(false);
   const rowClickTimerRef = useRef<number | null>(null);
+  const clipboardRef = useRef<{
+    nodes: DiagramNode[];
+    edges: DiagramEdge[];
+  } | null>(null);
+  const pasteCountRef = useRef(0);
+  const focusSeqRef = useRef(0);
 
   const updateSaveStatus = useCallback((status: SaveStatus) => {
     saveStatusRef.current = status;
@@ -303,8 +593,9 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
   }, []);
 
   const clearSelection = useCallback(() => {
-    setSelectedNodeId(null);
+    setSelectedNodeIds([]);
     setSelectedEdgeId(null);
+    setSelectedFrameId(null);
     setConnectingFrom(null);
   }, []);
 
@@ -329,6 +620,21 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
 
   useEffect(() => cancelDeferredRowOpen, [cancelDeferredRowOpen]);
 
+  // Collapsing the list must drop every sidebar-local UI, so a hidden rename
+  // input or move menu can never keep `Escape` (and the overlay) hostage.
+  useEffect(() => {
+    if (leftPanelOpen) return;
+    cancelDeferredRowOpen();
+    setMoveMenuFor(null);
+    setMoveMenuAnchor(null);
+    setRenamingRow(null);
+    setRenamingFolderId(null);
+    setCreatingFolder(false);
+    setNewFolderParentId(null);
+    setPendingDeleteFolderId(null);
+    setPendingDeleteNoteId(null);
+  }, [leftPanelOpen, cancelDeferredRowOpen]);
+
   useEffect(() => {
     if (doc === null) {
       setTitleDraft("");
@@ -336,6 +642,24 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
     }
     setTitleDraft(doc.title);
   }, [doc?.id, doc?.title]);
+
+  // Undo, a remote reload or a paste can remove selected blocks: only keep the
+  // ids that still exist, so shortcuts never act on a ghost selection.
+  useEffect(() => {
+    if (doc === null) return;
+    setSelectedNodeIds((previous) => {
+      if (previous.length === 0) return previous;
+      const existing = new Set(doc.nodes.map((node) => node.id));
+      const next = previous.filter((id) => existing.has(id));
+      return next.length === previous.length ? previous : next;
+    });
+    // Undo/redo or a remote reload can drop the selected frame entirely.
+    setSelectedFrameId((previous) =>
+      previous !== null && !doc.frames.some((frame) => frame.id === previous)
+        ? null
+        : previous,
+    );
+  }, [doc]);
 
   useEffect(() => {
     if (pendingDeleteId === null) return;
@@ -486,16 +810,16 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
     async (
       id: string,
       options: { silent?: boolean; navigate?: boolean } = {},
-    ) => {
+    ): Promise<boolean> => {
       const canLeave = await flushAll();
-      if (!canLeave) return;
+      if (!canLeave) return false;
       const seq = ++loadSeqRef.current;
       if (options.silent !== true) noteLoadSeqRef.current += 1;
       saveSeqRef.current += 1;
       try {
         const result = await rpc.call("diagrams_get", { id });
-        if (seq !== loadSeqRef.current) return;
-        if (options.silent === true && dirtyRef.current) return;
+        if (seq !== loadSeqRef.current) return false;
+        if (options.silent === true && dirtyRef.current) return false;
         lastSavedDocRef.current = result.diagram;
         pendingSaveRef.current = null;
         clearDebounce();
@@ -504,15 +828,19 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
         setEditor({ doc: result.diagram, past: [], future: [] });
         // Background realtime loads must not close an open standalone note.
         if (options.silent !== true) closeActiveNote();
+        // Narrow screens show the list as an overlay: picking a row closes it.
+        if (options.silent !== true && narrowViewport) setLeftPanelOpen(false);
         clearSelection();
         setPendingDeleteId(null);
         setMoveMenuFor(null);
         if (options.navigate === true) {
           navigate.toPluginPanel(PANEL_PATH, { subPath: id });
         }
+        return true;
       } catch (cause) {
-        if (seq !== loadSeqRef.current) return;
+        if (seq !== loadSeqRef.current) return false;
         if (options.silent !== true) report(cause);
+        return false;
       }
     },
     [
@@ -524,6 +852,8 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
       closeActiveNote,
       navigate,
       report,
+      narrowViewport,
+      setLeftPanelOpen,
     ],
   );
 
@@ -586,6 +916,15 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
 
   // Realtime: another window saved/deleted a diagram or changed folders.
   useRealtime("diagrams-changed", (payload) => {
+    // A burst of events (autosave, folder rename, …) refreshes the backlink
+    // lists once, not once per event: every refresh is a full store scan.
+    if (backlinksTimerRef.current !== null) {
+      window.clearTimeout(backlinksTimerRef.current);
+    }
+    backlinksTimerRef.current = window.setTimeout(() => {
+      backlinksTimerRef.current = null;
+      setBacklinksRevision((current) => current + 1);
+    }, BACKLINKS_REFRESH_DEBOUNCE_MS);
     const event = (payload ?? {}) as {
       action?: string;
       diagramId?: string;
@@ -754,6 +1093,29 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
     return clearNoteDebounce;
   }, [activeNote, performNoteSave, clearNoteDebounce]);
 
+  // Guard every async UI update (clipboard, timers) after the panel is gone.
+  useEffect(() => {
+    appMountedRef.current = true;
+    return () => {
+      appMountedRef.current = false;
+    };
+  }, []);
+
+  // A debounced backlink refresh must not fire after the panel is gone.
+  useEffect(
+    () => () => {
+      if (backlinksTimerRef.current !== null) {
+        window.clearTimeout(backlinksTimerRef.current);
+        backlinksTimerRef.current = null;
+      }
+      if (pngCopiedTimerRef.current !== null) {
+        window.clearTimeout(pngCopiedTimerRef.current);
+        pngCopiedTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
   // Unmount: fire the pending snapshot so leaving the panel never loses edits.
   const rpcRef = useRef(rpc);
   rpcRef.current = rpc;
@@ -898,6 +1260,8 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
         setEditor({ doc: saved.diagram, past: [], future: [] });
         clearSelection();
         updateSaveStatus("saved");
+        // Reveal the new diagram instead of leaving it behind the overlay.
+        if (narrowViewport) setLeftPanelOpen(false);
         navigate.toPluginPanel(PANEL_PATH, { subPath: saved.diagram.id });
       } catch (cause) {
         report(cause);
@@ -912,6 +1276,8 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
       updateSaveStatus,
       navigate,
       report,
+      narrowViewport,
+      setLeftPanelOpen,
     ],
   );
 
@@ -1131,38 +1497,272 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
         setNoteSaveStatus("saved");
         setActiveNote(result.note);
         setPendingDeleteNoteId(null);
+        // Background realtime reloads must not close the open list overlay.
+        if (options.silent !== true && narrowViewport) setLeftPanelOpen(false);
       } catch (cause) {
         if (options.silent !== true) report(cause);
       }
     },
-    [flushAll, rpc, clearNoteDebounce, report],
+    [flushAll, rpc, clearNoteDebounce, report, narrowViewport, setLeftPanelOpen],
   );
 
-  const createNote = useCallback(
-    async (folderId: string | null = null) => {
+  /** Creates and stores a standalone note; returns it so callers can link it. */
+  const createNoteRecord = useCallback(
+    async (
+      title: string,
+      folderId: string | null,
+    ): Promise<NoteDocument | null> => {
       const canLeave = await flushAll();
-      if (!canLeave) return;
+      if (!canLeave) return null;
+      const trimmed = title.trim();
+      // `noteDocumentSchema.title` is `max(200)`: an over-long wiki-link or a
+      // pasted block title must never produce an unsavable note.
+      const normalized = (trimmed === "" ? "Новая заметка" : trimmed).slice(
+        0,
+        200,
+      );
       const now = Date.now();
       const note: NoteDocument = {
         id: `note_${now.toString(36)}${Math.random().toString(36).slice(2, 8)}`,
-        title: "Новая заметка",
-        content: "# Новая заметка\n",
+        title: normalized,
+        content: `# ${normalized}\n`,
         folderId,
         createdAt: now,
         updatedAt: now,
       };
       try {
         const saved = await rpc.call("notes_save", { note });
-        setNotes((previous) => [summarizeNote(saved.note), ...previous]);
-        lastSavedNoteRef.current = saved.note;
-        noteDirtyRef.current = false;
-        setNoteSaveStatus("saved");
-        setActiveNote(saved.note);
+        setNotes((previous) => [
+          summarizeNote(saved.note),
+          ...previous.filter((entry) => entry.id !== saved.note.id),
+        ]);
+        return saved.note;
       } catch (cause) {
         report(cause);
+        return null;
       }
     },
     [flushAll, rpc, report],
+  );
+
+  /** Makes a freshly created note the active one with a clean save baseline. */
+  const revealNote = useCallback(
+    (note: NoteDocument) => {
+      // A slow `notes_get` for the previous note must not overwrite this one.
+      noteLoadSeqRef.current += 1;
+      lastSavedNoteRef.current = note;
+      pendingNoteRef.current = null;
+      noteDirtyRef.current = false;
+      setNoteSaveStatus("saved");
+      setActiveNote(note);
+      // Reveal the new note instead of leaving it behind the overlay.
+      if (narrowViewport) setLeftPanelOpen(false);
+    },
+    [narrowViewport, setLeftPanelOpen],
+  );
+
+  const createNote = useCallback(
+    async (folderId: string | null = null) => {
+      const saved = await createNoteRecord("Новая заметка", folderId);
+      if (saved !== null) revealNote(saved);
+    },
+    [createNoteRecord, revealNote],
+  );
+
+  /** Cached catalog view for `[[wiki-links]]` and the block link picker. */
+  const wikiTargets = useMemo<WikiTarget[]>(
+    () => [
+      ...summaries.map((entry) => ({
+        kind: "diagram" as const,
+        id: entry.id,
+        title: entry.title,
+      })),
+      ...notes.map((entry) => ({
+        kind: "note" as const,
+        id: entry.id,
+        title: entry.title,
+      })),
+    ],
+    [summaries, notes],
+  );
+
+  const openWikiLink = useCallback(
+    async (target: string, resolved: WikiTarget | null) => {
+      if (resolved !== null) {
+        if (resolved.kind === "note") {
+          await openNote(resolved.id);
+        } else {
+          await loadDiagram(resolved.id, { navigate: true });
+        }
+        return;
+      }
+      // Unresolved link: create the note it names, in the current folder.
+      const named = target.trim().replace(/\.md$/iu, "").trim();
+      // `[[.md]]` names nothing: keep it literal instead of creating a note.
+      if (named === "") return;
+      const title = named;
+      const folderId =
+        activeNoteRef.current?.folderId ?? docRef.current?.folderId ?? null;
+      const saved = await createNoteRecord(title, folderId);
+      if (saved !== null) revealNote(saved);
+    },
+    [createNoteRecord, loadDiagram, openNote, revealNote],
+  );
+
+  const openLinkedTarget = useCallback(
+    (target: NodeLinkTarget) => {
+      if (target.kind === "note") void openNote(target.id);
+      else void loadDiagram(target.id, { navigate: true });
+    },
+    [loadDiagram, openNote],
+  );
+
+  const setNodeLink = useCallback(
+    (nodeId: string, target: NodeLinkTarget | null) => {
+      mutate((current) => updateNode(current, nodeId, { linkedTarget: target }));
+    },
+    [mutate],
+  );
+
+  const createLinkedNote = useCallback(
+    async (nodeId: string, title: string) => {
+      const sourceDocId = docRef.current?.id;
+      const folderId = docRef.current?.folderId ?? null;
+      const saved = await createNoteRecord(title, folderId);
+      if (saved === null) return;
+      // The diagram may have been switched while the note was saving.
+      if (sourceDocId === undefined || docRef.current?.id !== sourceDocId) {
+        toast.success(`Создана заметка «${saved.title}»`);
+        return;
+      }
+      mutate((current) =>
+        updateNode(current, nodeId, {
+          linkedTarget: { kind: "note", id: saved.id },
+        }),
+      );
+      toast.success(`Создана заметка «${saved.title}» и привязана к блоку`);
+    },
+    [createNoteRecord, mutate],
+  );
+
+  const searchStoreHits = useCallback(
+    async (query: string): Promise<SearchHit[]> => {
+      const result = await rpc.call("search_store", { query, limit: 50 });
+      return result.hits;
+    },
+    [rpc],
+  );
+
+  const openSearchHit = useCallback(
+    async (hit: SearchHit) => {
+      setSearchOpen(false);
+      if (hit.kind === "note") {
+        await openNote(hit.id);
+        return;
+      }
+      const sameDiagram =
+        docRef.current?.id === hit.id && activeNoteRef.current === null;
+      if (!sameDiagram) {
+        // Re-loading the open document would wipe its Undo/Redo stack, so only
+        // a different diagram goes through `loadDiagram` (and may fail).
+        const ok = await loadDiagram(hit.id, { navigate: true });
+        if (!ok) return;
+      }
+      if (hit.matchKind === "diagram-notes") openRightPanel("notes");
+      if (hit.nodeId !== null) {
+        // Selecting plus a focus request centers the viewport on that block.
+        setSelectedNodeIds([hit.nodeId]);
+        setSelectedEdgeId(null);
+        focusSeqRef.current += 1;
+        setFocusNodeRequest({ nodeId: hit.nodeId, seq: focusSeqRef.current });
+      }
+    },
+    [loadDiagram, openNote, openRightPanel],
+  );
+
+  /** Folder depth drives the relative `.assets/` path written into Markdown. */
+  const folderDepthOf = useCallback(
+    (folderId: string | null): 0 | 1 | 2 => {
+      if (folderId === null) return 0;
+      const folder = folders.find((entry) => entry.id === folderId);
+      if (folder === undefined) return 0;
+      return folder.parentId === null ? 1 : 2;
+    },
+    [folders],
+  );
+
+  /** Validates and stores one image, returning its relative Markdown path. */
+  const uploadImageAsset = useCallback(
+    async (file: File, folderId: string | null): Promise<string | null> => {
+      if (file.size <= 0) {
+        toast.error("Пустой файл изображения");
+        return null;
+      }
+      if (file.size > MAX_ASSET_BYTES) {
+        toast.error("Картинка больше 5 МБ — вставьте файл поменьше");
+        return null;
+      }
+      if (!(ALLOWED_IMAGE_MIMES as readonly string[]).includes(file.type)) {
+        toast.error("Можно вставлять только PNG, JPEG, WebP и GIF");
+        return null;
+      }
+      try {
+        const buffer = await file.arrayBuffer();
+        const dataBase64 = bytesToBase64(new Uint8Array(buffer));
+        const saved = await rpc.call("asset_save", { dataBase64 });
+        return relativeAssetSrc(folderDepthOf(folderId), saved.fileName);
+      } catch (cause) {
+        report(cause);
+        return null;
+      }
+    },
+    [folderDepthOf, report, rpc],
+  );
+
+  const loadAsset = useCallback(
+    async (fileName: string) => {
+      try {
+        const asset = await rpc.call("asset_read", { fileName });
+        return { dataBase64: asset.dataBase64, mime: asset.mime };
+      } catch {
+        // A deleted or foreign image renders as a quiet placeholder.
+        return null;
+      }
+    },
+    [rpc],
+  );
+
+  const loadBacklinks = useCallback(
+    async (kind: "diagram" | "note", id: string) => {
+      const result = await rpc.call("backlinks_get", { kind, id });
+      return result.backlinks;
+    },
+    [rpc],
+  );
+
+  const openBacklink = useCallback(
+    async (hit: BacklinkHit) => {
+      if (hit.sourceKind === "note") {
+        await openNote(hit.sourceId);
+        return;
+      }
+      const sameDiagram =
+        docRef.current?.id === hit.sourceId && activeNoteRef.current === null;
+      if (!sameDiagram) {
+        const ok = await loadDiagram(hit.sourceId, { navigate: true });
+        if (!ok) return;
+      }
+      if (hit.nodeId !== null) {
+        setSelectedNodeIds([hit.nodeId]);
+        setSelectedEdgeId(null);
+        focusSeqRef.current += 1;
+        setFocusNodeRequest({ nodeId: hit.nodeId, seq: focusSeqRef.current });
+        return;
+      }
+      // A wiki-link lives in the diagram notes: reveal that panel.
+      openRightPanel("notes");
+    },
+    [loadDiagram, openNote, openRightPanel],
   );
 
   const updateNote = useCallback(
@@ -1279,11 +1879,163 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
     });
   }, []);
 
+  const selectNodes = useCallback((ids: string[]) => {
+    setSelectedNodeIds(ids);
+    if (ids.length > 0) setSelectedEdgeId(null);
+    // Blocks and a frame are never selected together: one undo target at a time.
+    setSelectedFrameId(null);
+  }, []);
+
+  /** A frame selection owns the canvas selection and the Del target. */
+  const selectFrame = useCallback((frameId: string | null) => {
+    setSelectedFrameId(frameId);
+    if (frameId !== null) {
+      setSelectedNodeIds([]);
+      setSelectedEdgeId(null);
+      setConnectingFrom(null);
+    }
+  }, []);
+
+  const toggleNodeSelection = useCallback((nodeId: string) => {
+    setSelectedEdgeId(null);
+    setSelectedFrameId(null);
+    setConnectingFrom(null);
+    setSelectedNodeIds((previous) =>
+      previous.includes(nodeId)
+        ? previous.filter((id) => id !== nodeId)
+        : [...previous, nodeId],
+    );
+  }, []);
+
+  const deleteSelectionNodes = useCallback(
+    (ids: readonly string[]) => {
+      if (ids.length === 0) return;
+      mutate((current) => deleteNodes(current, ids));
+      setSelectedNodeIds([]);
+    },
+    [mutate],
+  );
+
+  const duplicateSelection = useCallback(
+    (ids: readonly string[]) => {
+      const current = docRef.current;
+      if (current === null || ids.length === 0) return;
+      const result = duplicateNodes(current, ids);
+      if (result.nodeIds.length === 0) return;
+      applyDoc(result.doc);
+      setSelectedNodeIds(result.nodeIds);
+      setSelectedEdgeId(null);
+    },
+    [applyDoc],
+  );
+
+  const copySelection = useCallback((): boolean => {
+    const current = docRef.current;
+    const wanted = new Set(selectedNodeIds);
+    if (current === null || wanted.size === 0) return false;
+    clipboardRef.current = {
+      nodes: current.nodes
+        .filter((node) => wanted.has(node.id))
+        .map((node) => ({ ...node })),
+      edges: current.edges
+        .filter((edge) => wanted.has(edge.from) && wanted.has(edge.to))
+        .map((edge) => ({ ...edge })),
+    };
+    pasteCountRef.current = 0;
+    toast.success(`Скопировано блоков: ${clipboardRef.current.nodes.length}`);
+    return true;
+  }, [selectedNodeIds]);
+
+  const pasteSelection = useCallback((): boolean => {
+    const current = docRef.current;
+    const clipboard = clipboardRef.current;
+    if (current === null || clipboard === null) return false;
+    pasteCountRef.current += 1;
+    const step = pasteCountRef.current;
+    const result = pasteClipboard(current, clipboard, {
+      dx: 36 * step,
+      dy: 36 * step,
+    });
+    if (result.nodeIds.length === 0) return false;
+    applyDoc(result.doc);
+    setSelectedNodeIds(result.nodeIds);
+    setSelectedEdgeId(null);
+    return true;
+  }, [applyDoc]);
+
+  /** Adds a frame; wraps the selection when asked and selects the new frame. */
+  const createFrame = useCallback(
+    (wrap: boolean) => {
+      const current = docRef.current;
+      if (current === null) return;
+      const wrapNodeIds = wrap ? selectedNodeIds : [];
+      const result = addFrame(
+        current,
+        wrapNodeIds.length > 0 ? { wrapNodeIds } : {},
+      );
+      if (result.frameId === null) {
+        toast.error("Достигнут предел: 200 рамок на диаграмму");
+        return;
+      }
+      applyDoc(result.doc);
+      setSelectedFrameId(result.frameId);
+      setSelectedNodeIds([]);
+      setSelectedEdgeId(null);
+      if (wrapNodeIds.length > 0) {
+        toast.success(`В рамку объединено блоков: ${wrapNodeIds.length}`);
+      }
+    },
+    [applyDoc, selectedNodeIds],
+  );
+
+  const deleteSelectedFrame = useCallback(
+    (frameId: string) => {
+      mutate((current) => deleteFrame(current, frameId));
+      setSelectedFrameId((previous) => (previous === frameId ? null : previous));
+    },
+    [mutate],
+  );
+
+  const copyPng = useCallback(
+    async (transparent: boolean) => {
+      const current = docRef.current;
+      // Rasterizing takes a moment: a second click must not start a second run.
+      if (current === null || copyingPngRef.current) return;
+      copyingPngRef.current = true;
+      setCopyingPng(true);
+      try {
+        await copyPngToClipboard(current, {
+          theme: exportTheme(),
+          transparent,
+        });
+        if (!appMountedRef.current) return;
+        setPngCopied(true);
+        if (pngCopiedTimerRef.current !== null) {
+          window.clearTimeout(pngCopiedTimerRef.current);
+        }
+        pngCopiedTimerRef.current = window.setTimeout(() => {
+          pngCopiedTimerRef.current = null;
+          if (appMountedRef.current) setPngCopied(false);
+        }, 1_800);
+        toast.success("PNG скопирован в буфер обмена");
+      } catch (cause) {
+        if (appMountedRef.current) report(cause);
+      } finally {
+        copyingPngRef.current = false;
+        if (appMountedRef.current) setCopyingPng(false);
+      }
+    },
+    [report],
+  );
+
   const deleteSelection = useCallback(() => {
-    if (selectedNodeId !== null) {
-      const id = selectedNodeId;
-      mutate((current) => deleteNode(current, id));
-      setSelectedNodeId(null);
+    // A selected frame wins: Del removes the zone and keeps every block.
+    if (selectedFrameId !== null && selectedNodeIds.length === 0) {
+      deleteSelectedFrame(selectedFrameId);
+      return;
+    }
+    if (selectedNodeIds.length > 0) {
+      deleteSelectionNodes(selectedNodeIds);
       return;
     }
     if (selectedEdgeId !== null) {
@@ -1291,12 +2043,21 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
       mutate((current) => deleteEdge(current, id));
       setSelectedEdgeId(null);
     }
-  }, [mutate, selectedNodeId, selectedEdgeId]);
+  }, [
+    deleteSelectionNodes,
+    deleteSelectedFrame,
+    mutate,
+    selectedFrameId,
+    selectedNodeIds,
+    selectedEdgeId,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       // The note editor owns its shortcuts; never mutate the hidden diagram.
       if (activeNoteRef.current !== null) return;
+      // Any modal owns the keyboard: no canvas edits underneath it.
+      if (searchOpen || storageModalOpen || savePayload !== null) return;
       const target = event.target as HTMLElement | null;
       if (
         target !== null &&
@@ -1307,23 +2068,71 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
         return;
       }
       const modifier = event.metaKey || event.ctrlKey;
-      if (modifier && event.key.toLowerCase() === "z") {
+      // Latin keys plus physical codes, so the Russian layout works too; Alt
+      // and (except for redo) Shift are reserved for browser/OS shortcuts.
+      const plain =
+        modifier && !event.altKey && !event.shiftKey && !event.defaultPrevented;
+      const undoModifier = modifier && !event.altKey;
+      if (undoModifier && isShortcutKey(event, "KeyZ", "z")) {
         event.preventDefault();
         if (event.shiftKey) redo();
         else undo();
         return;
       }
-      if (modifier && event.key.toLowerCase() === "y") {
+      if (
+        undoModifier &&
+        !event.shiftKey &&
+        isShortcutKey(event, "KeyY", "y")
+      ) {
         event.preventDefault();
         redo();
         return;
       }
       if (event.key === "Escape") {
+        // A closer UI (e.g. the narrow left overlay) already claimed the key.
+        if (event.defaultPrevented) return;
         clearSelection();
         setExportOpen(false);
         setPendingDeleteId(null);
         setPendingDeleteFolderId(null);
         setMoveMenuFor(null);
+        return;
+      }
+      if (plain && isShortcutKey(event, "KeyD", "d")) {
+        if (selectedNodeIds.length === 0) return;
+        event.preventDefault();
+        duplicateSelection(selectedNodeIds);
+        return;
+      }
+      if (plain && isShortcutKey(event, "KeyC", "c")) {
+        // Copying text out of the notes/UML editors must keep working.
+        if (selectedNodeIds.length === 0) return;
+        if ((window.getSelection()?.toString() ?? "") !== "") return;
+        event.preventDefault();
+        copySelection();
+        return;
+      }
+      if (plain && isShortcutKey(event, "KeyV", "v")) {
+        if (clipboardRef.current === null) return;
+        event.preventDefault();
+        pasteSelection();
+        return;
+      }
+      if (plain && isShortcutKey(event, "KeyA", "a")) {
+        const current = docRef.current;
+        if (current === null || current.nodes.length === 0) return;
+        if (
+          target !== null &&
+          typeof target.closest === "function" &&
+          target.closest("[data-flow-no-canvas-select-all]") !== null
+        ) {
+          return;
+        }
+        event.preventDefault();
+        setSelectedNodeIds(current.nodes.map((node) => node.id));
+        setSelectedEdgeId(null);
+        // Never show the frame toolbar next to the multi-select toolbar.
+        setSelectedFrameId(null);
         return;
       }
       if (event.key === "Delete" || event.key === "Backspace") {
@@ -1333,7 +2142,41 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [undo, redo, deleteSelection, clearSelection]);
+  }, [
+    undo,
+    redo,
+    deleteSelection,
+    clearSelection,
+    selectedFrameId,
+    selectedNodeIds,
+    duplicateSelection,
+    copySelection,
+    pasteSelection,
+    searchOpen,
+    storageModalOpen,
+    savePayload,
+  ]);
+
+  // ⌘K stays global: it opens search even while a standalone .md note is open,
+  // but never underneath another modal.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const modifier = event.metaKey || event.ctrlKey;
+      if (
+        !modifier ||
+        event.altKey ||
+        event.shiftKey ||
+        !isShortcutKey(event, "KeyK", "k")
+      ) {
+        return;
+      }
+      if (storageModalOpen || savePayload !== null) return;
+      event.preventDefault();
+      setSearchOpen((open) => !open);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [storageModalOpen, savePayload]);
 
   const handleExport = useCallback(
     async (format: ExportFormat) => {
@@ -2098,125 +2941,186 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
 
   return (
     <div className="flex h-full min-h-0 w-full bg-background">
-      <aside
-        className="hidden shrink-0 flex-col border-r border-border bg-muted/20 sm:flex"
-        style={{ width: 250 }}
-        aria-label="Список диаграмм и папок"
-      >
-        <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
-          <span className="text-sm font-medium">Диаграммы</span>
-          <div className="flex items-center gap-1">
-            <ActionTooltip label="Создать папку">
-              <button
-                type="button"
-                onClick={() => {
-                  setCreatingFolder(true);
-                  setNewFolderName("");
-                  setNewFolderParentId(null);
-                }}
-                aria-label="Создать папку"
-                className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-              >
-                <Icon name="FolderPlus" className="size-4" />
-              </button>
-            </ActionTooltip>
-            <ActionTooltip label="Создать диаграмму в корне списка">
-              <button
-                type="button"
-                onClick={() => void createDiagram(null)}
-                aria-label="Новая диаграмма"
-                className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-              >
-                <Icon name="Plus" className="size-4" />
-              </button>
-            </ActionTooltip>
-            <ActionTooltip label="Создать заметку .md в корне списка">
-              <button
-                type="button"
-                onClick={() => void createNote(null)}
-                aria-label="Новая заметка .md"
-                className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-              >
-                <Icon name="FileText" className="size-4" />
-              </button>
-            </ActionTooltip>
-          </div>
-        </div>
-
-        <div
-          className="min-h-0 flex-1 overflow-auto p-2"
-          onDragOver={(event) => event.preventDefault()}
-          onDrop={(event) => {
-            const diagramId = event.dataTransfer.getData("text/flow-diagram");
-            const noteId = event.dataTransfer.getData("text/flow-note");
-            if (diagramId !== "") void moveDiagram(diagramId, null);
-            else if (noteId !== "") void moveNote(noteId, null);
-          }}
-        >
-          {creatingFolder && newFolderParentId === null
-            ? renderCreateFolderInput(null)
-            : null}
-
-          <div className="mb-1 flex items-center gap-1 px-1 text-[11px] uppercase tracking-wide text-muted-foreground">
-            <Icon name="Inbox" className="size-3.5" />
-            Без папки
-          </div>
-          <ul className="flex flex-col gap-1">
-            {rootDiagrams.length + rootNotes.length === 0 ? (
-              <li className="px-2 pb-2 text-xs text-muted-foreground">
-                Перетащите сюда диаграмму или заметку .md, либо создайте новую.
-              </li>
-            ) : (
-              <>
-                {rootDiagrams.map(renderDiagramRow)}
-                {rootNotes.map(renderNoteRow)}
-              </>
-            )}
-          </ul>
-
-          <ul className="mt-3 flex flex-col gap-1">
-            {levelOneFolders.map((folder) => renderFolderBlock(folder, 0))}
-          </ul>
-        </div>
-
-        <div className="flex flex-col gap-1.5 border-t border-border p-2">
-          <ActionTooltip
-            label={`Настроить папку хранения диаграмм и .md файлов${
-              storageState?.resolvedStorageDir
-                ? ` (сейчас: ${storageState.resolvedStorageDir})`
-                : " (сейчас: встроенная база BB)"
-            }`}
+      {leftPanelOpen ? (
+        <>
+          <div
+            className="fixed inset-0 z-30 bg-black/30 sm:hidden"
+            onClick={() => setLeftPanelOpen(false)}
+            aria-hidden="true"
+          />
+          <aside
+            className="fixed inset-y-0 left-0 z-40 flex shrink-0 flex-col border-r border-border bg-card shadow-xl sm:static sm:z-auto sm:bg-muted/20 sm:shadow-none"
+            style={{ width: 250, maxWidth: "100vw" }}
+            aria-label="Список диаграмм и папок"
           >
-            <button
-              type="button"
-              onClick={() => setStorageModalOpen(true)}
-              aria-label="Настройки хранения"
-              className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-            >
-              <Icon name="Settings" className="size-3.5 shrink-0" />
-              <span className="min-w-0 flex-1 truncate">{storageLabel}</span>
-              <Icon name="ChevronRight" className="size-3.5 shrink-0" />
-            </button>
-          </ActionTooltip>
-          <ActionTooltip label="Импортировать диаграмму из файла .flow.json">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="w-full"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <Icon name="Upload" className="size-4" />
-              Импорт JSON
-            </Button>
-          </ActionTooltip>
-        </div>
-      </aside>
+          <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
+            <span className="text-sm font-medium">Диаграммы</span>
+            <div className="flex items-center gap-1">
+              <ActionTooltip label="Свернуть левую панель">
+                <button
+                  type="button"
+                  onClick={() => setLeftPanelOpen(false)}
+                  aria-label="Свернуть левую панель"
+                  className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <Icon name="PanelLeftClose" className="size-4" />
+                </button>
+              </ActionTooltip>
+              <ActionTooltip label="Создать папку">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreatingFolder(true);
+                    setNewFolderName("");
+                    setNewFolderParentId(null);
+                  }}
+                  aria-label="Создать папку"
+                  className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <Icon name="FolderPlus" className="size-4" />
+                </button>
+              </ActionTooltip>
+              <ActionTooltip label="Создать диаграмму в корне списка">
+                <button
+                  type="button"
+                  onClick={() => void createDiagram(null)}
+                  aria-label="Новая диаграмма"
+                  className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <Icon name="Plus" className="size-4" />
+                </button>
+              </ActionTooltip>
+              <ActionTooltip label="Создать заметку .md в корне списка">
+                <button
+                  type="button"
+                  onClick={() => void createNote(null)}
+                  aria-label="Новая заметка .md"
+                  className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <Icon name="FileText" className="size-4" />
+                </button>
+              </ActionTooltip>
+            </div>
+          </div>
 
-      <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="px-2 pt-2">
+            <ActionTooltip label="Поиск по диаграммам, блокам и .md заметкам (⌘K)">
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                aria-label="Поиск…"
+                className="flex w-full cursor-pointer items-center gap-2 rounded-md border border-border bg-background px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <Icon name="Search" className="size-3.5 shrink-0" />
+                <span className="min-w-0 flex-1 truncate text-left">
+                  Поиск…
+                </span>
+                <kbd className="shrink-0 rounded border border-border bg-muted px-1 font-mono text-[10px]">
+                  ⌘K
+                </kbd>
+              </button>
+            </ActionTooltip>
+          </div>
+
+          <div
+            className="min-h-0 flex-1 overflow-auto p-2"
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => {
+              const diagramId = event.dataTransfer.getData("text/flow-diagram");
+              const noteId = event.dataTransfer.getData("text/flow-note");
+              if (diagramId !== "") void moveDiagram(diagramId, null);
+              else if (noteId !== "") void moveNote(noteId, null);
+            }}
+          >
+            {creatingFolder && newFolderParentId === null
+              ? renderCreateFolderInput(null)
+              : null}
+
+            <div className="mb-1 flex items-center gap-1 px-1 text-[11px] uppercase tracking-wide text-muted-foreground">
+              <Icon name="Inbox" className="size-3.5" />
+              Без папки
+            </div>
+            <ul className="flex flex-col gap-1">
+              {rootDiagrams.length + rootNotes.length === 0 ? (
+                <li className="px-2 pb-2 text-xs text-muted-foreground">
+                  Перетащите сюда диаграмму или заметку .md, либо создайте новую.
+                </li>
+              ) : (
+                <>
+                  {rootDiagrams.map(renderDiagramRow)}
+                  {rootNotes.map(renderNoteRow)}
+                </>
+              )}
+            </ul>
+
+            <ul className="mt-3 flex flex-col gap-1">
+              {levelOneFolders.map((folder) => renderFolderBlock(folder, 0))}
+            </ul>
+          </div>
+
+          <div className="flex flex-col gap-1.5 border-t border-border p-2">
+            <ActionTooltip
+              label={`Настроить папку хранения диаграмм и .md файлов${
+                storageState?.resolvedStorageDir
+                  ? ` (сейчас: ${storageState.resolvedStorageDir})`
+                  : " (сейчас: встроенная база BB)"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setStorageModalOpen(true)}
+                aria-label="Настройки хранения"
+                className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <Icon name="Settings" className="size-3.5 shrink-0" />
+                <span className="min-w-0 flex-1 truncate">{storageLabel}</span>
+                <Icon name="ChevronRight" className="size-3.5 shrink-0" />
+              </button>
+            </ActionTooltip>
+            <ActionTooltip label="Импортировать диаграмму из файла .flow.json">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="w-full"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Icon name="Upload" className="size-4" />
+                Импорт JSON
+              </Button>
+            </ActionTooltip>
+          </div>
+          </aside>
+        </>
+      ) : null}
+
+      <section className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
         {activeNote === null ? (
           <>
         <header className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+          <ActionTooltip
+            label={
+              leftPanelOpen
+                ? "Скрыть левую панель (список папок и диаграмм)"
+                : "Показать левую панель (список папок и диаграмм)"
+            }
+          >
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => setLeftPanelOpen(!leftPanelOpen)}
+              aria-pressed={leftPanelOpen}
+              aria-label={
+                leftPanelOpen ? "Скрыть левую панель" : "Показать левую панель"
+              }
+            >
+              <Icon
+                name={leftPanelOpen ? "PanelLeftClose" : "PanelLeftOpen"}
+                className="size-4"
+              />
+            </Button>
+          </ActionTooltip>
           <select
             value={doc?.id ?? ""}
             onChange={(event) => {
@@ -2353,6 +3257,20 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
                 </ActionTooltip>
               )}
             </div>
+            <ActionTooltip
+              label="Поиск по диаграммам, блокам и .md заметкам"
+              shortcut="⌘K"
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={() => setSearchOpen(true)}
+                aria-label="Поиск"
+              >
+                <Icon name="Search" className="size-4" />
+              </Button>
+            </ActionTooltip>
             <ActionTooltip label="Отменить последнее изменение холста" shortcut="⌘Z">
               <Button
                 type="button"
@@ -2419,15 +3337,35 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
                 <span className="hidden md:inline">Разложить</span>
               </Button>
             </ActionTooltip>
+            <ActionTooltip label={spacingTooltip(doc?.spacing ?? "normal")}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() =>
+                  mutate((current) =>
+                    setDiagramSpacing(current, nextSpacing(current.spacing)),
+                  )
+                }
+                disabled={doc === null}
+                aria-label={`Интервал между блоками: ${SPACING_LABELS[doc?.spacing ?? "normal"]}`}
+              >
+                <Icon
+                  name={SPACING_ICONS[doc?.spacing ?? "normal"]}
+                  className="size-4"
+                />
+                <span className="hidden md:inline">
+                  {SPACING_LABELS[doc?.spacing ?? "normal"]}
+                </span>
+              </Button>
+            </ActionTooltip>
             <ActionTooltip label="Открыть или скрыть заметки Markdown">
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
                 onClick={() =>
-                  setRightPanel((current) =>
-                    current === "notes" ? "none" : "notes",
-                  )
+                  openRightPanel(rightPanel === "notes" ? "none" : "notes")
                 }
                 disabled={doc === null}
                 aria-pressed={rightPanel === "notes"}
@@ -2446,7 +3384,7 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
                 variant="ghost"
                 size="sm"
                 onClick={() =>
-                  setRightPanel((current) => (current === "uml" ? "none" : "uml"))
+                  openRightPanel(rightPanel === "uml" ? "none" : "uml")
                 }
                 disabled={doc === null}
                 aria-pressed={rightPanel === "uml"}
@@ -2455,6 +3393,53 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
               >
                 <Icon name="Code2" className="size-4" />
                 <span className="hidden lg:inline">UML</span>
+              </Button>
+            </ActionTooltip>
+            <ActionTooltip
+              label={
+                rightPanel !== "none"
+                  ? "Свернуть правую панель (Заметки / UML)"
+                  : "Развернуть правую панель (Заметки / UML)"
+              }
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={toggleRightPanel}
+                disabled={doc === null}
+                aria-pressed={rightPanel !== "none"}
+                aria-label={
+                  rightPanel !== "none"
+                    ? "Свернуть правую панель"
+                    : "Развернуть правую панель"
+                }
+              >
+                <Icon
+                  name={
+                    rightPanel !== "none" ? "PanelRightClose" : "PanelRightOpen"
+                  }
+                  className="size-4"
+                />
+              </Button>
+            </ActionTooltip>
+            <ActionTooltip label="Скопировать схему как PNG-картинку в буфер обмена">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void copyPng(false)}
+                disabled={doc === null || copyingPng}
+                aria-label="Скопировать PNG"
+                className={cn(pngCopied && "text-primary")}
+              >
+                <Icon
+                  name={pngCopied ? "Check" : "ClipboardCopy"}
+                  className="size-4"
+                />
+                <span className="hidden sm:inline">
+                  {pngCopied ? "Скопирован" : "PNG"}
+                </span>
               </Button>
             </ActionTooltip>
             <div className="relative">
@@ -2484,6 +3469,43 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
                     role="menu"
                     className="absolute right-0 top-full z-50 mt-1 w-72 rounded-lg border border-border bg-card p-1 shadow-lg"
                   >
+                    <ActionTooltip label="Скопировать PNG текущей темы в буфер обмена">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={copyingPng}
+                        onClick={() => {
+                          setExportOpen(false);
+                          void copyPng(false);
+                        }}
+                        className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Icon
+                          name="ClipboardCopy"
+                          className="size-4 shrink-0 text-muted-foreground"
+                        />
+                        Копировать PNG в буфер
+                      </button>
+                    </ActionTooltip>
+                    <ActionTooltip label="Скопировать PNG с прозрачным фоном">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={copyingPng}
+                        onClick={() => {
+                          setExportOpen(false);
+                          void copyPng(true);
+                        }}
+                        className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Icon
+                          name="ClipboardCopy"
+                          className="size-4 shrink-0 text-muted-foreground"
+                        />
+                        Копировать PNG (прозрачный фон)
+                      </button>
+                    </ActionTooltip>
+                    <div className="my-1 h-px bg-border" role="separator" />
                     {EXPORTS.map((entry) => (
                       <ActionTooltip
                         key={entry.format}
@@ -2552,16 +3574,20 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
           ) : (
             <DiagramCanvas
               doc={doc}
-              selectedNodeId={selectedNodeId}
+              selectedNodeIds={selectedNodeIds}
               selectedEdgeId={selectedEdgeId}
+              selectedFrameId={selectedFrameId}
               connectingFrom={connectingFrom}
-              onSelectNode={(id) => {
-                setSelectedNodeId(id);
-                if (id !== null) setSelectedEdgeId(null);
-              }}
+              focusNodeRequest={focusNodeRequest}
+              wikiTargets={wikiTargets}
+              onSelectNodes={selectNodes}
+              onToggleNodeSelection={toggleNodeSelection}
               onSelectEdge={(id) => {
                 setSelectedEdgeId(id);
-                if (id !== null) setSelectedNodeId(null);
+                if (id !== null) {
+                  setSelectedNodeIds([]);
+                  setSelectedFrameId(null);
+                }
               }}
               onAddChild={(nodeId) =>
                 mutate(
@@ -2573,19 +3599,26 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
                 if (current === null) return;
                 const result = addFreeNode(current);
                 applyDoc(result.doc);
-                setSelectedNodeId(result.nodeId);
+                setSelectedNodeIds([result.nodeId]);
                 setSelectedEdgeId(null);
               }}
-              onMoveNode={(nodeId, x, y, snap) =>
-                mutate((current) => moveNode(current, nodeId, x, y, snap))
+              onMoveNodes={(moves, snap) =>
+                mutate((current) => moveNodes(current, moves, snap))
               }
               onUpdateNode={(nodeId, patch) =>
                 mutate((current) => updateNode(current, nodeId, patch))
               }
+              onUpdateNodes={(ids, patch) =>
+                mutate((current) => updateNodes(current, ids, patch))
+              }
               onDeleteNode={(nodeId) => {
                 mutate((current) => deleteNode(current, nodeId));
-                setSelectedNodeId(null);
+                setSelectedNodeIds((previous) =>
+                  previous.filter((id) => id !== nodeId),
+                );
               }}
+              onDeleteNodes={deleteSelectionNodes}
+              onDuplicateNodes={duplicateSelection}
               onUpdateEdge={(edgeId, label) =>
                 mutate((current) => updateEdge(current, edgeId, { label }))
               }
@@ -2601,8 +3634,30 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
                 setConnectingFrom((previous) =>
                   previous === nodeId ? null : nodeId,
                 );
-                setSelectedNodeId(nodeId);
+                setSelectedNodeIds([nodeId]);
+                setSelectedEdgeId(null);
               }}
+              onOpenLinkedTarget={openLinkedTarget}
+              onSetNodeLink={setNodeLink}
+              onCreateLinkedNote={(nodeId, title) =>
+                void createLinkedNote(nodeId, title)
+              }
+              onSelectFrame={selectFrame}
+              onAddFrame={createFrame}
+              onMoveFrame={(frameId, dx, dy, snap) =>
+                mutate((current) =>
+                  moveFrameWithNodes(current, frameId, dx, dy, snap),
+                )
+              }
+              onResizeFrame={(frameId, width, height, snap) =>
+                mutate((current) =>
+                  resizeFrame(current, frameId, width, height, snap),
+                )
+              }
+              onUpdateFrame={(frameId, patch) =>
+                mutate((current) => updateFrame(current, frameId, patch))
+              }
+              onDeleteFrame={deleteSelectedFrame}
             />
           )}
         </div>
@@ -2619,9 +3674,28 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
           <StandaloneNoteEditor
             note={activeNote}
             saveStatus={noteSaveStatus}
+            wikiTargets={wikiTargets}
+            onOpenWikiLink={(target, resolved) =>
+              void openWikiLink(target, resolved)
+            }
+            leftPanelOpen={leftPanelOpen}
+            onToggleLeftPanel={() => setLeftPanelOpen(!leftPanelOpen)}
+            onOpenSearch={() => setSearchOpen(true)}
             onChange={updateNote}
             onCopy={() => void copyNote()}
             onSaveAs={() => void saveNoteAsFile()}
+            onUploadImage={(file) =>
+              uploadImageAsset(file, activeNote.folderId ?? null)
+            }
+            onLoadAsset={loadAsset}
+            assetScope={
+              storageState?.mode === "fs"
+                ? storageState.resolvedStorageDir
+                : "kv"
+            }
+            onLoadBacklinks={loadBacklinks}
+            onOpenBacklink={(hit) => void openBacklink(hit)}
+            backlinksRevision={backlinksRevision}
             onDelete={() => void removeNote(activeNote.id)}
             onClose={() => {
               void (async () => {
@@ -2648,14 +3722,30 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
             <NotesDrawer
               doc={doc}
               panel={rightPanel}
+              wikiTargets={wikiTargets}
+              onOpenWikiLink={(target, resolved) =>
+                void openWikiLink(target, resolved)
+              }
               notesMode={notesMode}
               onNotesModeChange={setNotesMode}
               onChangeNotes={updateNotes}
               onToggleCheckbox={toggleNotesCheckbox}
               onCopyNotes={() => void copyNotes()}
               onSaveNotes={() => void handleExport("markdown-notes")}
-              onPanelChange={setRightPanel}
+              onPanelChange={openRightPanel}
               onSaveUml={(format) => void handleExport(format)}
+              onUploadImage={(file) =>
+                uploadImageAsset(file, doc.folderId ?? null)
+              }
+              onLoadAsset={loadAsset}
+              assetScope={
+                storageState?.mode === "fs"
+                  ? storageState.resolvedStorageDir
+                  : "kv"
+              }
+              onLoadBacklinks={loadBacklinks}
+              onOpenBacklink={(hit) => void openBacklink(hit)}
+              backlinksRevision={backlinksRevision}
             />
           </div>
         </>
@@ -2672,6 +3762,15 @@ function DiagramsPage({ subPath }: { subPath?: string }) {
           if (file !== undefined) void onImportFile(file);
         }}
       />
+
+      {searchOpen ? (
+        <SearchModal
+          onClose={() => setSearchOpen(false)}
+          onSearch={searchStoreHits}
+          onOpen={(hit) => void openSearchHit(hit)}
+          folders={folders}
+        />
+      ) : null}
 
       <DiskSaveModal
         payload={savePayload}

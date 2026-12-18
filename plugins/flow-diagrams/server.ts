@@ -9,6 +9,12 @@ import path from "node:path";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
+  ALLOWED_IMAGE_MIMES,
+  decodeImageBase64,
+  validateAssetName,
+} from "./src/assets.ts";
+import { backlinkHitSchema, findBacklinks } from "./src/backlinks.ts";
+import {
   MAX_SAVE_BYTES,
   listDirectory,
   saveFileToDisk,
@@ -19,6 +25,7 @@ import {
   isPathInsideRoot,
 } from "./src/fs-storage.ts";
 import { assertValidDiagramGraph } from "./src/graph.ts";
+import { searchHitSchema, searchStore } from "./src/search.ts";
 import {
   createKvStore,
   migrateStore,
@@ -124,6 +131,41 @@ export const rpcContract = defineRpcContract({
       .strict(),
     output: z.object({ note: noteDocumentSchema }),
   },
+  search_store: {
+    input: z
+      .object({
+        query: z.string().max(200),
+        limit: z.number().int().min(1).max(100).optional(),
+      })
+      .strict(),
+    output: z.object({ hits: z.array(searchHitSchema) }),
+  },
+  backlinks_get: {
+    input: z
+      .object({
+        kind: z.enum(["diagram", "note"]),
+        id: z.string().min(1).max(160),
+      })
+      .strict(),
+    output: z.object({ backlinks: z.array(backlinkHitSchema) }),
+  },
+  asset_save: {
+    // ~5 MB decoded image; base64 is ~4/3 of the payload.
+    input: z.object({ dataBase64: z.string().min(1).max(7_000_000) }).strict(),
+    output: z.object({
+      fileName: z.string().min(1).max(100),
+      mime: z.enum(ALLOWED_IMAGE_MIMES),
+      bytes: z.number().int().nonnegative(),
+    }),
+  },
+  asset_read: {
+    input: z.object({ fileName: z.string().min(1).max(100) }).strict(),
+    output: z.object({
+      fileName: z.string().min(1).max(100),
+      dataBase64: z.string().min(1),
+      mime: z.enum(ALLOWED_IMAGE_MIMES),
+    }),
+  },
   settings_get: {
     input: z.null(),
     output: settingsStateSchema,
@@ -141,6 +183,7 @@ export const rpcContract = defineRpcContract({
       migratedFolders: z.number().int().nonnegative(),
       migratedDiagrams: z.number().int().nonnegative(),
       migratedNotes: z.number().int().nonnegative(),
+      migratedAssets: z.number().int().nonnegative(),
     }),
   },
   fs_list_dir: {
@@ -437,6 +480,26 @@ export default async function plugin(bb: BbPluginApi) {
       });
       return { note };
     },
+    async search_store({ query, limit }) {
+      // Goes through the active store, so KV and disk modes behave identically.
+      const store = await requireStore();
+      return { hits: await searchStore(store, query, limit ?? 50) };
+    },
+    async backlinks_get({ kind, id }) {
+      const store = await requireStore();
+      return { backlinks: await findBacklinks(store, kind, id) };
+    },
+    async asset_save({ dataBase64 }) {
+      // Magic bytes decide the format, never the caller's claim.
+      const { bytes, mime } = decodeImageBase64(dataBase64);
+      return await (await requireStore()).saveAsset(bytes, mime);
+    },
+    async asset_read({ fileName }) {
+      const name = validateAssetName(fileName);
+      const asset = await (await requireStore()).readAsset(name);
+      if (asset === null) throw new Error(`Изображение не найдено: ${name}`);
+      return { fileName: name, ...asset };
+    },
     async settings_get() {
       return buildSettingsState();
     },
@@ -466,6 +529,7 @@ export default async function plugin(bb: BbPluginApi) {
       let migratedFolders = 0;
       let migratedDiagrams = 0;
       let migratedNotes = 0;
+      let migratedAssets = 0;
       const changedStore =
         current.mode !== nextMode ||
         current.resolvedStorageDir !== resolvedNext;
@@ -474,6 +538,7 @@ export default async function plugin(bb: BbPluginApi) {
         migratedFolders = result.migratedFolders;
         migratedDiagrams = result.migratedDiagrams;
         migratedNotes = result.migratedNotes;
+        migratedAssets = result.migratedAssets;
       }
       await settings.experimental_set({
         storageDir: nextStorage,
@@ -485,6 +550,7 @@ export default async function plugin(bb: BbPluginApi) {
         migratedFolders,
         migratedDiagrams,
         migratedNotes,
+        migratedAssets,
       };
     },
     async fs_list_dir({ path: dirPath }) {

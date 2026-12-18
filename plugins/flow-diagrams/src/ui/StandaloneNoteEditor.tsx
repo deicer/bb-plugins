@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
+import { pickClipboardImage } from "../assets.ts";
+import type { BacklinkHit } from "../backlinks.ts";
 import {
+  type WikiTarget,
   prefixMarkdownLines,
   toggleMarkdownCheckbox,
 } from "../markdown.ts";
 import type { NoteDocument } from "../types.ts";
-import { MarkdownView } from "./MarkdownView.tsx";
+import { BacklinksPanel } from "./BacklinksPanel.tsx";
+import { MarkdownView, type LoadedAsset } from "./MarkdownView.tsx";
 import { ActionTooltip } from "./Tooltip.tsx";
+import { useWikiAutocomplete } from "./WikiAutocomplete.tsx";
 
 export type NoteView = "edit" | "preview" | "split";
 export type NoteSaveStatus = "idle" | "saving" | "saved" | "error";
@@ -25,26 +30,119 @@ type FormatKind = (typeof FORMATS)[number]["kind"];
 export interface StandaloneNoteEditorProps {
   note: NoteDocument;
   saveStatus: NoteSaveStatus;
+  wikiTargets?: ReadonlyArray<WikiTarget>;
+  onOpenWikiLink?: (target: string, resolved: WikiTarget | null) => void;
   onChange: (patch: Partial<Pick<NoteDocument, "title" | "content">>) => void;
   onCopy: () => void;
   onSaveAs: () => void;
   onDelete: () => void;
   onClose: () => void;
+  /** Current left panel state; the toggle only renders when the handler exists. */
+  leftPanelOpen?: boolean;
+  onToggleLeftPanel?: () => void;
+  /** Opens the full-store search dialog from the note header. */
+  onOpenSearch?: () => void;
+  /** Uploads a pasted/picked image and returns its relative Markdown path. */
+  onUploadImage?: (file: File) => Promise<string | null>;
+  /** Loads a stored `![…](.assets/…)` image for the preview. */
+  onLoadAsset?: (fileName: string) => Promise<LoadedAsset | null>;
+  /** Store identity for the image cache. */
+  assetScope?: string;
+  onLoadBacklinks?: (
+    kind: "diagram" | "note",
+    id: string,
+  ) => Promise<BacklinkHit[]>;
+  onOpenBacklink?: (hit: BacklinkHit) => void;
+  backlinksRevision?: number;
 }
 
 /** Full-width Markdown workspace for a standalone `.md` note. */
 export function StandaloneNoteEditor({
   note,
   saveStatus,
+  wikiTargets,
+  onOpenWikiLink,
   onChange,
   onCopy,
   onSaveAs,
   onDelete,
   onClose,
+  leftPanelOpen = true,
+  onToggleLeftPanel,
+  onOpenSearch,
+  onUploadImage,
+  onLoadAsset,
+  assetScope = "kv",
+  onLoadBacklinks,
+  onOpenBacklink,
+  backlinksRevision = 0,
 }: StandaloneNoteEditorProps) {
   const [view, setView] = useState<NoteView>("edit");
   const [deleteArmed, setDeleteArmed] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  // A slow upload must not write into whichever note is open when it lands.
+  // Chained inserts (two rapid ⌘V) must not compose from a stale DOM value.
+  const valueRef = useRef(note.content);
+  valueRef.current = note.content;
+  const activeIdRef = useRef(note.id);
+  activeIdRef.current = note.id;
+  const mountedRef = useRef(true);
+  const uploadCountRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const wiki = useWikiAutocomplete({
+    textareaRef,
+    targets: wikiTargets,
+    onChangeText: (next) => onChange({ content: next.slice(0, 500_000) }),
+  });
+
+  /** Inserts `![Изображение](…/.assets/…)` at the caret of the live textarea. */
+  const insertImage = (src: string) => {
+    const textarea = textareaRef.current;
+    if (textarea === null) return;
+    const value = valueRef.current;
+    const start = Math.min(textarea.selectionStart ?? value.length, value.length);
+    const end = Math.min(textarea.selectionEnd ?? start, value.length);
+    const snippet = `![Изображение](${src})`;
+    const next = `${value.slice(0, start)}${snippet}${value.slice(end)}`.slice(
+      0,
+      500_000,
+    );
+    valueRef.current = next;
+    onChange({ content: next });
+    const caret = Math.min(start + snippet.length, next.length);
+    window.requestAnimationFrame(() => {
+      textarea.focus();
+      textarea.setSelectionRange(caret, caret);
+    });
+  };
+
+  const uploadFiles = async (file: File | null) => {
+    if (file === null || onUploadImage === undefined) return;
+    // Captured BEFORE the await: the open note may change while it uploads.
+    const targetId = note.id;
+    uploadCountRef.current += 1;
+    setUploading(true);
+    try {
+      const wasConnected = textareaRef.current?.isConnected === true;
+      const src = await onUploadImage(file);
+      if (!mountedRef.current || activeIdRef.current !== targetId) return;
+      if (!wasConnected || textareaRef.current?.isConnected !== true) return;
+      if (src !== null) insertImage(src);
+    } finally {
+      // A counter, not a boolean: a second ⌘V must not clear the spinner early.
+      uploadCountRef.current = Math.max(0, uploadCountRef.current - 1);
+      if (mountedRef.current && uploadCountRef.current === 0) {
+        setUploading(false);
+      }
+    }
+  };
 
   useEffect(() => {
     setDeleteArmed(false);
@@ -102,7 +200,23 @@ export function StandaloneNoteEditor({
       ref={textareaRef}
       value={note.content}
       maxLength={500_000}
-      onChange={(event) => onChange({ content: event.target.value })}
+      onChange={(event) => {
+        onChange({ content: event.target.value });
+        wiki.sync();
+      }}
+      onKeyDown={(event) => {
+        wiki.handleKeyDown(event);
+      }}
+      onSelect={() => wiki.sync()}
+      onClick={() => wiki.sync()}
+      onBlur={() => wiki.close()}
+      onPaste={(event) => {
+        const file = pickClipboardImage(event.clipboardData);
+        if (onUploadImage === undefined || file === null) return;
+        // A pasted screenshot must become an asset, not raw text.
+        event.preventDefault();
+        void uploadFiles(file);
+      }}
       spellCheck={false}
       aria-label="Текст заметки Markdown"
       className="h-full min-h-48 w-full resize-none rounded-lg border border-border bg-background p-3 font-mono text-[12px] leading-relaxed text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
@@ -116,13 +230,44 @@ export function StandaloneNoteEditor({
         onToggleCheckbox={(lineIndex) =>
           onChange({ content: toggleMarkdownCheckbox(note.content, lineIndex) })
         }
+        wikiTargets={wikiTargets}
+        onOpenWikiLink={onOpenWikiLink}
+        loadAsset={onLoadAsset}
+        storageScope={assetScope}
       />
     </div>
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div
+      className="flex h-full min-h-0 flex-col"
+      data-flow-no-canvas-select-all=""
+    >
       <header className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+        {onToggleLeftPanel === undefined ? null : (
+          <ActionTooltip
+            label={
+              leftPanelOpen
+                ? "Скрыть левую панель (список папок и заметок)"
+                : "Показать левую панель (список папок и заметок)"
+            }
+          >
+            <button
+              type="button"
+              onClick={onToggleLeftPanel}
+              aria-pressed={leftPanelOpen}
+              aria-label={
+                leftPanelOpen ? "Скрыть левую панель" : "Показать левую панель"
+              }
+              className="grid size-8 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <Icon
+                name={leftPanelOpen ? "PanelLeftClose" : "PanelLeftOpen"}
+                className="size-4"
+              />
+            </button>
+          </ActionTooltip>
+        )}
         <Icon name="FileText" className="size-4 shrink-0 text-muted-foreground" />
         <ActionTooltip label="Нажмите, чтобы переименовать заметку">
           <input
@@ -142,6 +287,18 @@ export function StandaloneNoteEditor({
         <span className="rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground">
           .md
         </span>
+        {onOpenSearch === undefined ? null : (
+          <ActionTooltip label="Поиск по диаграммам, блокам и заметкам (⌘K)">
+            <button
+              type="button"
+              onClick={onOpenSearch}
+              aria-label="Поиск"
+              className="grid size-8 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <Icon name="Search" className="size-4" />
+            </button>
+          </ActionTooltip>
+        )}
         <span
           className={cn(
             "hidden items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] sm:inline-flex",
@@ -278,6 +435,22 @@ export function StandaloneNoteEditor({
             </button>
           </ActionTooltip>
         ))}
+        {onUploadImage === undefined ? null : (
+          <ActionTooltip label="Вставить картинку с диска (или вставьте скриншот через ⌘V)">
+            <button
+              type="button"
+              onClick={() => imageInputRef.current?.click()}
+              disabled={uploading}
+              aria-label="Вставить картинку"
+              className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <Icon
+                name={uploading ? "LoaderCircle" : "ImagePlus"}
+                className={cn("size-3.5", uploading && "animate-spin")}
+              />
+            </button>
+          </ActionTooltip>
+        )}
           </>
         )}
         <span className="flex-1" />
@@ -298,6 +471,27 @@ export function StandaloneNoteEditor({
           </div>
         )}
       </div>
+
+      {wiki.render()}
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        className="hidden"
+        onChange={(event) => {
+          const file = event.target.files?.[0] ?? null;
+          event.target.value = "";
+          void uploadFiles(file);
+        }}
+      />
+
+      <BacklinksPanel
+        kind="note"
+        targetId={note.id}
+        refreshKey={backlinksRevision}
+        loadBacklinks={onLoadBacklinks}
+        onOpenBacklink={onOpenBacklink}
+      />
     </div>
   );
 }
