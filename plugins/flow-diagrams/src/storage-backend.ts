@@ -1,4 +1,8 @@
 import {
+  decodeImageBase64,
+  type AllowedImageMime,
+} from "./assets.ts";
+import {
   createFolder as kvCreateFolder,
   deleteDiagram as kvDeleteDiagram,
   deleteFolder as kvDeleteFolder,
@@ -7,10 +11,13 @@ import {
   getNote as kvGetNote,
   listDiagrams as kvListDiagrams,
   listFolders as kvListFolders,
+  listAssets as kvListAssets,
   listNotes as kvListNotes,
   moveDiagramToFolder as kvMoveDiagram,
   moveNoteToFolder as kvMoveNote,
+  readAsset as kvReadAsset,
   renameFolder as kvRenameFolder,
+  saveAsset as kvSaveAsset,
   saveDiagram as kvSaveDiagram,
   saveNote as kvSaveNote,
   type KvLike,
@@ -33,6 +40,14 @@ export interface DiagramStore {
     id: string,
     folderId: string | null,
   ): Promise<DiagramDocument | null>;
+  /**
+   * Optional read-only batch snapshot used by full-store search. A disk store
+   * implements it as ONE scan so search never runs N+1 reconciles.
+   */
+  readAllForSearch?(): Promise<{
+    diagrams: DiagramDocument[];
+    notes: NoteDocument[];
+  }>;
   listNotes(): Promise<NoteSummary[]>;
   getNote(id: string): Promise<NoteDocument | null>;
   saveNote(note: NoteDocument): Promise<NoteDocument>;
@@ -45,6 +60,30 @@ export interface DiagramStore {
   createFolder(name: string, parentId?: string | null): Promise<DiagramFolder>;
   renameFolder(id: string, name: string): Promise<DiagramFolder | null>;
   deleteFolder(id: string): Promise<boolean>;
+  /**
+   * Images embedded in `.md` notes. Names are reused verbatim by a migration,
+   * so the Markdown links never break.
+   */
+  saveAsset(
+    bytes: Uint8Array,
+    mime: AllowedImageMime,
+    fileName?: string,
+  ): Promise<SavedAsset>;
+  readAsset(fileName: string): Promise<StoredAsset | null>;
+  listAssets(): Promise<string[]>;
+}
+
+/** Metadata returned after storing an image. */
+export interface SavedAsset {
+  fileName: string;
+  mime: AllowedImageMime;
+  bytes: number;
+}
+
+/** Base64 payload handed to the renderer. */
+export interface StoredAsset {
+  dataBase64: string;
+  mime: AllowedImageMime;
 }
 
 export function createKvStore(kv: KvLike): DiagramStore {
@@ -64,6 +103,10 @@ export function createKvStore(kv: KvLike): DiagramStore {
       kvCreateFolder(kv, name, parentId),
     renameFolder: (id, name) => kvRenameFolder(kv, id, name),
     deleteFolder: (id) => kvDeleteFolder(kv, id),
+    saveAsset: (bytes, mime, fileName) =>
+      kvSaveAsset(kv, bytes, mime, fileName),
+    readAsset: (fileName) => kvReadAsset(kv, fileName),
+    listAssets: () => kvListAssets(kv),
   };
 }
 
@@ -71,12 +114,14 @@ export interface MigrationResult {
   migratedFolders: number;
   migratedDiagrams: number;
   migratedNotes: number;
+  /** Images copied into `.assets/`, keeping their exact filenames. */
+  migratedAssets: number;
 }
 
 /**
- * Copies folders (level 1 first, then level 2), diagrams and standalone notes
- * to another store. Idempotent and non-destructive: existing target ids are
- * skipped and the source is never modified.
+ * Copies folders (level 1 first, then level 2), diagrams, standalone notes and
+ * note images to another store. Idempotent and non-destructive: existing
+ * target ids and filenames are skipped and the source is never modified.
  */
 export async function migrateStore(
   from: DiagramStore,
@@ -138,5 +183,29 @@ export async function migrateStore(
     migratedNotes += 1;
   }
 
-  return { migratedFolders, migratedDiagrams, migratedNotes };
+  let migratedAssets = 0;
+  const targetAssets = new Set(await to.listAssets());
+  for (const fileName of await from.listAssets()) {
+    if (targetAssets.has(fileName)) continue;
+    const asset = await from.readAsset(fileName);
+    if (asset === null) continue;
+    const decoded = (() => {
+      try {
+        return decodeImageBase64(asset.dataBase64);
+      } catch {
+        return null;
+      }
+    })();
+    if (decoded === null) continue;
+    await to.saveAsset(decoded.bytes, decoded.mime, fileName);
+    targetAssets.add(fileName);
+    migratedAssets += 1;
+  }
+
+  return {
+    migratedFolders,
+    migratedDiagrams,
+    migratedNotes,
+    migratedAssets,
+  };
 }

@@ -4,6 +4,7 @@ import path from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import plugin from "../server.ts";
+import { bytesToBase64 } from "../src/assets.ts";
 import { createDefaultDiagram } from "../src/graph.ts";
 import type {
   DiagramDocument,
@@ -632,5 +633,68 @@ describe("folder deletion events", () => {
       .map((signal) => signal.payload as { targetFolderId?: string | null });
     expect(events[0]?.targetFolderId).toBe(l1.folder.id);
     expect(events[1]?.targetFolderId).toBeNull();
+  });
+});
+
+const PNG_BYTES = Uint8Array.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00,
+]);
+
+describe("assets and backlinks RPC", () => {
+  it("stores an image and reads it back with the detected mime", async () => {
+    const host = await setup();
+    const dataBase64 = bytesToBase64(PNG_BYTES);
+    const saved = await callRpc<{
+      fileName: string;
+      mime: string;
+      bytes: number;
+    }>(host, "asset_save", { dataBase64 });
+    expect(saved).toMatchObject({ mime: "image/png", bytes: PNG_BYTES.length });
+    expect(saved.fileName).toMatch(/\.png$/u);
+
+    const read = await callRpc<{
+      fileName: string;
+      dataBase64: string;
+      mime: string;
+    }>(host, "asset_read", { fileName: saved.fileName });
+    expect(read.dataBase64).toBe(dataBase64);
+    expect(read.mime).toBe("image/png");
+
+    await expect(
+      callRpc(host, "asset_read", { fileName: "missing.png" }),
+    ).rejects.toThrow(/не найдено/u);
+    await expect(
+      callRpc(host, "asset_save", {
+        dataBase64: bytesToBase64(new TextEncoder().encode("<svg/>")),
+      }),
+    ).rejects.toThrow(/PNG, JPEG, WebP или GIF/u);
+  });
+
+  it("reports backlinks for a note through the RPC", async () => {
+    const host = await setup();
+    const note: NoteDocument = {
+      id: "note_backlink",
+      title: "Идеи",
+      content: "# Идеи\n",
+      folderId: null,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    await callRpc(host, "notes_save", { note });
+    await callRpc(host, "diagrams_save", {
+      diagram: {
+        ...createDefaultDiagram("Схема", "diag_backlink"),
+        notes: "См. [[Идеи]]",
+      },
+    });
+
+    const result = await callRpc<{
+      backlinks: Array<{ sourceId: string; matchKind: string }>;
+    }>(host, "backlinks_get", { kind: "note", id: "note_backlink" });
+    expect(result.backlinks).toHaveLength(1);
+    expect(result.backlinks[0]).toMatchObject({
+      sourceId: "diag_backlink",
+      matchKind: "diagram-wiki",
+    });
   });
 });

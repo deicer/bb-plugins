@@ -78,6 +78,9 @@ export function StorageSettingsForm({ onSaved }: StorageSettingsProps) {
           ? `диаграмм: ${result.migratedDiagrams}`
           : "",
         result.migratedNotes > 0 ? `заметок: ${result.migratedNotes}` : "",
+        result.migratedAssets > 0
+          ? `картинок: ${result.migratedAssets}`
+          : "",
       ].filter((part) => part !== "");
       toast.success(
         parts.length === 0

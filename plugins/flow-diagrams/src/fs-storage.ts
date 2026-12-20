@@ -3,6 +3,16 @@ import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
+  ASSET_NAME_RE,
+  EXTENSION_FOR_MIME,
+  MAX_ASSET_BYTES,
+  bytesToBase64,
+  detectImageMime,
+  rewriteRelativeAssetPaths,
+  validateAssetName,
+  type AllowedImageMime,
+} from "./assets.ts";
+import {
   MAX_NOTES_LENGTH,
   type DiagramDocument,
   type DiagramFolder,
@@ -15,6 +25,8 @@ import {
 } from "./types.ts";
 
 const META_FILE = ".flow-diagrams-meta.json";
+/** Real image files live in one hidden sibling folder so `.md` stays portable. */
+const ASSETS_DIR = ".assets";
 const DIAGRAM_EXT = ".flow.json";
 const NOTE_EXT = ".md";
 const MAX_NAME = 100;
@@ -390,6 +402,12 @@ async function reconcile(root: string): Promise<{ meta: FsMeta; scan: Scan }> {
   return { meta, scan: { diagrams, noteFiles } };
 }
 
+/** Folder depth in the two-level layout drives the `.assets/` prefix. */
+function folderDepth(folder: FsFolderMeta | null): 0 | 1 | 2 {
+  if (folder === null) return 0;
+  return folder.relDir.split("/").length >= 2 ? 2 : 1;
+}
+
 function folderById(meta: FsMeta, id: string | null): FsFolderMeta | null {
   if (id === null) return null;
   return meta.folders.find((folder) => folder.id === id) ?? null;
@@ -455,6 +473,35 @@ async function moveFile(source: string, target: string): Promise<void> {
   await fs.rename(source, target);
 }
 
+
+async function writeAssetFileAtomic(
+  dirPath: string,
+  fileName: string,
+  bytes: Uint8Array,
+): Promise<void> {
+  const temp = path.join(
+    dirPath,
+    `.${fileName}.${randomBytes(4).toString("hex")}.tmp`,
+  );
+  try {
+    await fs.writeFile(temp, bytes, { mode: 0o644 });
+    await fs.rename(temp, path.join(dirPath, fileName));
+  } catch (error) {
+    await fs.unlink(temp).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function listAssetFiles(dirPath: string): Promise<string[]> {
+  const entries = await fs
+    .readdir(dirPath, { withFileTypes: true })
+    .catch(() => []);
+  return entries
+    .filter((entry) => entry.isFile() && ASSET_NAME_RE.test(entry.name))
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b, "en"));
+}
+
 const MAX_NOTE_CONTENT = 500_000;
 
 async function readNoteContent(root: string, filePath: string): Promise<string> {
@@ -478,11 +525,15 @@ async function readNoteContent(root: string, filePath: string): Promise<string> 
   return text.slice(0, MAX_NOTE_CONTENT);
 }
 
-/** Moves a diagram file and rewrites its internal `folderId` (N2). */
+/**
+ * Moves a diagram file, rewrites its internal `folderId` (N2) and re-points its
+ * relative `.assets/…` image links at the new folder depth.
+ */
 async function moveDiagramFile(
   target: string,
   folderId: string | null,
   source: string,
+  depth: 0 | 1 | 2,
 ): Promise<void> {
   const raw = await readJson<unknown>(source);
   const parsed = diagramDocumentSchema.safeParse(raw);
@@ -492,7 +543,31 @@ async function moveDiagramFile(
   }
   await writeAtomic(
     target,
-    `${JSON.stringify({ ...parsed.data, folderId }, null, 2)}\n`,
+    `${JSON.stringify(
+      {
+        ...parsed.data,
+        folderId,
+        notes: rewriteRelativeAssetPaths(parsed.data.notes ?? "", depth),
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  await fs.unlink(source).catch(() => undefined);
+}
+
+/** Moves a standalone `.md` and re-points its relative image links. */
+async function moveNoteFile(
+  target: string,
+  source: string,
+  depth: 0 | 1 | 2,
+): Promise<void> {
+  // A read failure must abort the move instead of writing an empty file over
+  // the user's note.
+  const text = await fs.readFile(source, "utf8");
+  await writeAtomic(
+    target,
+    rewriteRelativeAssetPaths(text.slice(0, MAX_NOTE_CONTENT), depth),
   );
   await fs.unlink(source).catch(() => undefined);
 }
@@ -551,7 +626,13 @@ export function createFsStore(rootDir: string) {
   ): Promise<DiagramDocument> => {
     const parsed = diagramDocumentSchema.parse(doc);
     const folder = folderById(meta, parsed.folderId ?? null);
-    const normalized: DiagramDocument = { ...parsed, folderId: folder?.id ?? null };
+    const depth = folderDepth(folder);
+    const normalized: DiagramDocument = {
+      ...parsed,
+      folderId: folder?.id ?? null,
+      // Moving between folders must keep the on-disk image links readable.
+      notes: rewriteRelativeAssetPaths(parsed.notes ?? "", depth),
+    };
     const targetDir = dirForFolder(root, folder);
     await fs.mkdir(targetDir, { recursive: true });
     await assertInsideRoot(root, targetDir);
@@ -679,6 +760,50 @@ export function createFsStore(rootDir: string) {
       };
     });
 
+  /**
+   * Everything search needs from ONE read-only scan: a single lock, one
+   * `reconcile`, and no `writeMeta` at all (searching must never rewrite the
+   * metadata file or block the save queue for every diagram).
+   */
+  const readAllForSearch = (): Promise<{
+    diagrams: DiagramDocument[];
+    notes: NoteDocument[];
+  }> =>
+    withRootLock(root, async () => {
+      const { meta, scan } = await reconcile(root);
+      const seen = new Set<string>();
+      const diagrams: DiagramDocument[] = [];
+      for (const entry of scan.diagrams) {
+        if (seen.has(entry.doc.id)) continue;
+        seen.add(entry.doc.id);
+        const folder = folderByRelDir(meta, entry.relDir);
+        const notes =
+          entry.companion !== null
+            ? (await readNoteContent(root, entry.companion)).slice(
+                0,
+                MAX_NOTES_LENGTH,
+              )
+            : (entry.doc.notes ?? "");
+        diagrams.push({ ...entry.doc, folderId: folder?.id ?? null, notes });
+      }
+      const notes: NoteDocument[] = [];
+      for (const entry of meta.notes) {
+        const content = await readNoteContent(
+          root,
+          path.join(root, entry.relPath),
+        );
+        notes.push({
+          id: entry.id,
+          title: entry.title,
+          content,
+          folderId: entry.folderId,
+          createdAt: entry.createdAt,
+          updatedAt: entry.updatedAt,
+        });
+      }
+      return { diagrams, notes };
+    });
+
   const saveNoteUnlocked = async (
     note: NoteDocument,
     meta: FsMeta,
@@ -714,7 +839,11 @@ export function createFsStore(rootDir: string) {
       await assertInsideRoot(root, currentFile);
       await moveFile(currentFile, targetFile);
     }
-    await writeAtomic(targetFile, note.content.slice(0, MAX_NOTE_CONTENT));
+    const content = rewriteRelativeAssetPaths(
+      note.content.slice(0, MAX_NOTE_CONTENT),
+      folderDepth(folder),
+    );
+    await writeAtomic(targetFile, content);
     const stats = await fs.stat(targetFile).catch(() => null);
     const updated: FsNoteMeta = {
       id: note.id,
@@ -728,6 +857,7 @@ export function createFsStore(rootDir: string) {
     await writeMeta(root, meta);
     return {
       ...note,
+      content,
       folderId: folder?.id ?? null,
       createdAt: updated.createdAt,
       updatedAt: updated.updatedAt,
@@ -887,6 +1017,7 @@ export function createFsStore(rootDir: string) {
 
       if (isSubfolder) {
         // Level 2: diagrams and notes move up into the parent Level-1 folder.
+        const targetDepth = folderDepth(targetFolder);
         for (const entry of scan.diagrams.filter(
           (item) => item.relDir === folder.relDir,
         )) {
@@ -895,12 +1026,12 @@ export function createFsStore(rootDir: string) {
           const target = path.join(targetDir, `${stem}${DIAGRAM_EXT}`);
           await assertInsideRoot(root, source);
           await assertInsideRoot(root, target);
-          await moveDiagramFile(target, targetFolderId, source);
+          await moveDiagramFile(target, targetFolderId, source, targetDepth);
           if (entry.companion !== null) {
             const companionTarget = path.join(targetDir, `${stem}${NOTE_EXT}`);
             await assertInsideRoot(root, entry.companion);
             await assertInsideRoot(root, companionTarget);
-            await moveFile(entry.companion, companionTarget);
+            await moveNoteFile(companionTarget, entry.companion, targetDepth);
           }
         }
         for (const note of meta.notes.filter(
@@ -912,7 +1043,7 @@ export function createFsStore(rootDir: string) {
           const target = path.join(targetDir, fileName);
           await assertInsideRoot(root, source);
           await assertInsideRoot(root, target);
-          await moveFile(source, target);
+          await moveNoteFile(target, source, targetDepth);
           note.relPath =
             targetFolder === null ? fileName : `${targetFolder.relDir}/${fileName}`;
           note.folderId = targetFolderId;
@@ -950,12 +1081,12 @@ export function createFsStore(rootDir: string) {
           const target = path.join(root, `${stem}${DIAGRAM_EXT}`);
           await assertInsideRoot(root, source);
           await assertInsideRoot(root, target);
-          await moveDiagramFile(target, null, source);
+          await moveDiagramFile(target, null, source, 0);
           if (entry.companion !== null) {
             const companionTarget = path.join(root, `${stem}${NOTE_EXT}`);
             await assertInsideRoot(root, entry.companion);
             await assertInsideRoot(root, companionTarget);
-            await moveFile(entry.companion, companionTarget);
+            await moveNoteFile(companionTarget, entry.companion, 0);
           }
         }
         for (const note of meta.notes.filter(
@@ -967,7 +1098,7 @@ export function createFsStore(rootDir: string) {
           const target = path.join(root, fileName);
           await assertInsideRoot(root, source);
           await assertInsideRoot(root, target);
-          await moveFile(source, target);
+          await moveNoteFile(target, source, 0);
           note.relPath = fileName;
           note.folderId = null;
           note.updatedAt = Date.now();
@@ -981,6 +1112,73 @@ export function createFsStore(rootDir: string) {
       return true;
     });
 
+  const assetsDir = path.join(root, ASSETS_DIR);
+
+  /**
+   * Stores one validated image as a real file in `<root>/.assets/`. The name is
+   * reused verbatim when given, so Markdown links keep working after a
+   * KV→disk migration.
+   */
+  const saveAsset = (
+    bytes: Uint8Array,
+    mime: AllowedImageMime,
+    fileName?: string,
+  ): Promise<{ fileName: string; mime: AllowedImageMime; bytes: number }> =>
+    withRootLock(root, async () => {
+      if (bytes.length === 0) throw new Error("Пустой файл изображения");
+      if (bytes.length > MAX_ASSET_BYTES) throw new Error("Файл больше 5 МБ");
+      const detected = detectImageMime(bytes);
+      if (detected === null) {
+        throw new Error(
+          "Это не PNG, JPEG, WebP или GIF: такие файлы хранить нельзя",
+        );
+      }
+      if (detected !== mime) {
+        throw new Error("Формат изображения не совпадает с содержимым");
+      }
+      const name =
+        fileName === undefined
+          ? `img_${Date.now().toString(36)}_${randomBytes(3).toString("hex")}.${EXTENSION_FOR_MIME[detected]}`
+          : validateAssetName(fileName);
+      await ensureRoot(root);
+      // Resolve the symlink BEFORE creating anything: `.assets` must never be
+      // a link that escapes the store.
+      await assertInsideRoot(root, assetsDir);
+      await fs.mkdir(assetsDir, { recursive: true });
+      const target = path.join(assetsDir, name);
+      await assertInsideRoot(root, target);
+      await writeAssetFileAtomic(assetsDir, name, bytes);
+      return { fileName: name, mime: detected, bytes: bytes.length };
+    });
+
+  const readAsset = (
+    fileName: string,
+  ): Promise<{ dataBase64: string; mime: AllowedImageMime } | null> =>
+    withRootLock(root, async () => {
+      const name = validateAssetName(fileName);
+      const target = path.join(assetsDir, name);
+      await assertInsideRoot(root, target);
+      const stats = await fs.stat(target).catch(() => null);
+      if (stats === null || !stats.isFile()) return null;
+      if (stats.size > MAX_ASSET_BYTES) throw new Error("Файл больше 5 МБ");
+      const bytes = await fs.readFile(target).catch(() => null);
+      if (bytes === null) return null;
+      const mime = detectImageMime(bytes);
+      if (mime === null) return null;
+      return { dataBase64: bytesToBase64(bytes), mime };
+    });
+
+  const listAssets = (): Promise<string[]> =>
+    withRootLock(root, async () => {
+      try {
+        await assertInsideRoot(root, assetsDir);
+      } catch {
+        // A `.assets` symlink escaping the store is never followed.
+        return [];
+      }
+      return listAssetFiles(assetsDir);
+    });
+
   return {
     root,
     listDiagrams,
@@ -990,6 +1188,7 @@ export function createFsStore(rootDir: string) {
     moveDiagramToFolder,
     listNotes,
     getNote,
+    readAllForSearch,
     saveNote,
     deleteNote,
     moveNoteToFolder,
@@ -997,6 +1196,9 @@ export function createFsStore(rootDir: string) {
     createFolder,
     renameFolder,
     deleteFolder,
+    saveAsset,
+    readAsset,
+    listAssets,
   };
 }
 

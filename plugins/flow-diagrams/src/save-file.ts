@@ -1,3 +1,4 @@
+import { bytesToBase64 } from "./assets.ts";
 import { exportDiagramJson, toMermaidFlowchart, toPlantUmlActivity, toPlantUmlState } from "./uml.ts";
 import { type SvgTheme, toStandaloneSvg } from "./svg-export.ts";
 import type { AllowedSaveExtension, DiagramDocument } from "./types.ts";
@@ -5,6 +6,7 @@ import type { AllowedSaveExtension, DiagramDocument } from "./types.ts";
 export type ExportFormat =
   | "svg"
   | "png"
+  | "png-transparent"
   | "puml-activity"
   | "puml-state"
   | "mermaid"
@@ -43,16 +45,10 @@ export function fileSlug(title: string): string {
   return slug === "" ? "diagram" : slug;
 }
 
-function blobToBase64(blob: Blob): Promise<string> {
-  return blob.arrayBuffer().then((buffer) => {
-    const bytes = new Uint8Array(buffer);
-    let binary = "";
-    const chunk = 0x8000;
-    for (let index = 0; index < bytes.length; index += chunk) {
-      binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
-    }
-    return btoa(binary);
-  });
+async function blobToBase64(blob: Blob): Promise<string> {
+  // One shared encoder (`assets.ts` already chunks at 8 KB) keeps PNG and
+  // pasted-image base64 identical everywhere.
+  return bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
 }
 
 /** Rasterizes the standalone SVG at `scale`x for a crisp HiDPI PNG. */
@@ -85,6 +81,35 @@ export async function svgToPngBlob(svg: string, scale = 2): Promise<Blob> {
   });
 }
 
+/**
+ * Puts a 2× PNG of the diagram on the clipboard. Needs both the async
+ * clipboard API and `ClipboardItem`; a browser without them gets a clear
+ * Russian message instead of a silent failure.
+ */
+export async function copyPngToClipboard(
+  doc: DiagramDocument,
+  opts: { theme: SvgTheme; transparent?: boolean },
+): Promise<void> {
+  const clipboard =
+    typeof navigator === "undefined" ? undefined : navigator.clipboard;
+  const itemCtor =
+    typeof ClipboardItem === "undefined" ? undefined : ClipboardItem;
+  if (
+    clipboard === undefined ||
+    typeof clipboard.write !== "function" ||
+    itemCtor === undefined
+  ) {
+    throw new Error(
+      "Копирование PNG не поддерживается в этом браузере — используйте «Сохранить PNG»",
+    );
+  }
+  const blob = await svgToPngBlob(
+    toStandaloneSvg(doc, { theme: opts.theme, transparent: opts.transparent }),
+    2,
+  );
+  await clipboard.write([new itemCtor({ "image/png": blob })]);
+}
+
 export async function buildExportPayload(
   doc: DiagramDocument,
   format: ExportFormat,
@@ -104,11 +129,16 @@ export async function buildExportPayload(
         rpcContent: content,
       };
     }
-    case "png": {
-      const blob = await svgToPngBlob(toStandaloneSvg(doc, { theme }), 2);
+    case "png":
+    case "png-transparent": {
+      const transparent = format === "png-transparent";
+      const blob = await svgToPngBlob(
+        toStandaloneSvg(doc, { theme, transparent }),
+        2,
+      );
       return {
         format,
-        fileName: `${slug}.png`,
+        fileName: `${slug}${transparent ? "-transparent" : ""}.png`,
         mimeType: "image/png",
         extension: ".png",
         content: blob,

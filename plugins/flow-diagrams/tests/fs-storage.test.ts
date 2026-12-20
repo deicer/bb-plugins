@@ -11,16 +11,23 @@ import {
 import { createDefaultDiagram } from "../src/graph.ts";
 import type { NoteDocument } from "../src/types.ts";
 
+let parent = "";
 let root = "";
 let store: ReturnType<typeof createFsStore>;
 
 beforeEach(async () => {
-  root = await mkdtemp(path.join(tmpdir(), "flow-fs-"));
+  // `root` lives inside its OWN parent temp dir, so a test that inspects
+  // `path.dirname(root)` never sees temp dirs created by parallel test files.
+  parent = await mkdtemp(path.join(tmpdir(), "flow-fs-"));
+  root = path.join(parent, "root");
+  await mkdir(root);
   store = createFsStore(root);
 });
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+  await rm(parent, { recursive: true, force: true });
+  parent = "";
+  root = "";
 });
 
 function note(
@@ -447,5 +454,78 @@ describe("safety regressions", () => {
     ) as { folderId: string | null };
     expect(raw.folderId).toBeNull();
     expect((await store.getDiagram("diag_legacy"))?.folderId).toBeNull();
+  });
+});
+
+describe("image links follow folder moves", () => {
+  const PNG = Uint8Array.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00,
+  ]);
+
+  it("rewrites relative .assets paths at every depth change", async () => {
+    const l1 = await store.createFolder("Работа");
+    const l2 = await store.createFolder("Backend", l1.id);
+    await store.saveAsset(PNG, "image/png", "shot.png");
+    await store.saveDiagram({
+      ...createDefaultDiagram("Схема", "diag_img"),
+      notes: "![a](.assets/shot.png)",
+    });
+    await store.saveNote(
+      note("n_img", "Заметка", "![a](.assets/shot.png)"),
+    );
+
+    // Root → L1
+    const moved = await store.moveDiagramToFolder("diag_img", l1.id);
+    expect(moved?.notes).toBe("![a](../.assets/shot.png)");
+    expect((await store.getDiagram("diag_img"))?.notes).toBe(
+      "![a](../.assets/shot.png)",
+    );
+    expect(
+      await readFile(path.join(root, "Работа", "Схема.md"), "utf8"),
+    ).toBe("![a](../.assets/shot.png)");
+
+    await store.moveNoteToFolder("n_img", l1.id);
+    expect((await store.getNote("n_img"))?.content).toBe(
+      "![a](../.assets/shot.png)",
+    );
+
+    // L1 → L2
+    await store.moveDiagramToFolder("diag_img", l2.id);
+    expect((await store.getDiagram("diag_img"))?.notes).toBe(
+      "![a](../../.assets/shot.png)",
+    );
+    await store.moveNoteToFolder("n_img", l2.id);
+    expect((await store.getNote("n_img"))?.content).toBe(
+      "![a](../../.assets/shot.png)",
+    );
+
+    // Deleting L2 moves both into the parent L1 (depth 2 → 1).
+    expect(await store.deleteFolder(l2.id)).toBe(true);
+    expect((await store.getDiagram("diag_img"))?.notes).toBe(
+      "![a](../.assets/shot.png)",
+    );
+    expect((await store.getNote("n_img"))?.content).toBe(
+      "![a](../.assets/shot.png)",
+    );
+
+    // Deleting L1 moves both to the root (depth 1 → 0).
+    expect(await store.deleteFolder(l1.id)).toBe(true);
+    expect((await store.getDiagram("diag_img"))?.notes).toBe(
+      "![a](.assets/shot.png)",
+    );
+    expect((await store.getNote("n_img"))?.content).toBe(
+      "![a](.assets/shot.png)",
+    );
+  });
+
+  it("keeps external and absolute image links untouched on move", async () => {
+    const l1 = await store.createFolder("Работа");
+    const content =
+      "![a](https://example.com/a.png) ![b](/media/b.png) ![c](.assets/c.png)";
+    await store.saveNote(note("n_ext", "Внешние", content));
+    await store.moveNoteToFolder("n_ext", l1.id);
+    expect((await store.getNote("n_ext"))?.content).toBe(
+      "![a](https://example.com/a.png) ![b](/media/b.png) ![c](../.assets/c.png)",
+    );
   });
 });

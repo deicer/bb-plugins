@@ -31,6 +31,7 @@ function makeDoc(
     width: 184,
     height: kind === "decision" ? 92 : 64,
     manualPosition: false,
+    linkedTarget: null,
   }));
   const edges: DiagramEdge[] = edgeSpecs.map(([from, to, label], index) => ({
     id: `e${index}`,
@@ -46,6 +47,8 @@ function makeDoc(
     edges,
     folderId: null,
     notes: "",
+    spacing: "normal",
+    frames: [],
     createdAt: 1,
     updatedAt: 2,
   };
@@ -616,5 +619,148 @@ describe("JSON export/import", () => {
       }),
     );
     expect(dangling.edges).toEqual([]);
+  });
+});
+
+describe("diagram spacing in JSON", () => {
+  it("round-trips every spacing value", () => {
+    const doc = makeDoc(
+      [
+        ["a", "Старт", "terminal"],
+        ["b", "Работа", "process"],
+      ],
+      [["a", "b"]],
+    );
+    for (const spacing of ["compact", "normal", "relaxed"] as const) {
+      const parsed = parseDiagramJson(
+        exportDiagramJson({ ...doc, spacing }),
+      );
+      expect(parsed.spacing).toBe(spacing);
+    }
+  });
+
+  it("defaults a document without spacing to normal", () => {
+    const parsed = parseDiagramJson(
+      JSON.stringify({
+        id: "diag_legacy_spacing",
+        title: "Старая",
+        direction: "TB",
+        nodes: [{ id: "a", text: "A", x: 0, y: 0, width: 180, height: 64 }],
+        edges: [],
+      }),
+    );
+    expect(parsed.spacing).toBe("normal");
+  });
+
+  it("rejects an unknown spacing instead of coercing it", () => {
+    const doc = makeDoc([["a", "Старт", "terminal"]], []);
+    expect(() =>
+      parseDiagramJson(exportDiagramJson({ ...doc, spacing: "huge" as never })),
+    ).toThrow(/spacing/u);
+  });
+});
+
+describe("linkedTarget in imported JSON", () => {
+  it("round-trips a note and a diagram attachment", () => {
+    const doc = makeDoc([["a", "Старт", "terminal"]], []);
+    (doc.nodes[0] as DiagramNode).linkedTarget = {
+      kind: "note",
+      id: "note_1",
+    };
+    const parsed = parseDiagramJson(exportDiagramJson(doc));
+    expect(parsed.nodes[0]?.linkedTarget).toEqual({
+      kind: "note",
+      id: "note_1",
+    });
+
+    (doc.nodes[0] as DiagramNode).linkedTarget = {
+      kind: "diagram",
+      id: "diag_2",
+    };
+    const again = parseDiagramJson(exportDiagramJson(doc));
+    expect(again.nodes[0]?.linkedTarget).toEqual({
+      kind: "diagram",
+      id: "diag_2",
+    });
+  });
+
+  it("parses legacy nodes without the field as null", () => {
+    const doc = makeDoc([["a", "Старт", "terminal"]], []);
+    const legacy: Record<string, unknown> = JSON.parse(exportDiagramJson(doc));
+    const nodes = legacy.nodes as Array<Record<string, unknown>>;
+    delete (nodes[0] as Record<string, unknown>).linkedTarget;
+    const parsed = parseDiagramJson(JSON.stringify(legacy));
+    expect(parsed.nodes[0]?.linkedTarget).toBeNull();
+  });
+
+  it("rejects a malformed attachment", () => {
+    const doc = makeDoc([["a", "Старт", "terminal"]], []);
+    (doc.nodes[0] as unknown as Record<string, unknown>).linkedTarget = {
+      kind: "folder",
+      id: "",
+    };
+    expect(() =>
+      parseDiagramJson(exportDiagramJson(doc)),
+    ).toThrow(/Некорректная диаграмма/u);
+  });
+});
+
+describe("frames in JSON import", () => {
+  const frame = {
+    id: "frame_json",
+    title: "Зона экспорта",
+    color: "amber" as const,
+    x: -120,
+    y: -80,
+    width: 480,
+    height: 320,
+  };
+
+  function docWithFrame(): DiagramDocument {
+    return {
+      ...makeDoc([["a", "Старт", "terminal"]], []),
+      frames: [frame],
+    };
+  }
+
+  it("round-trips frames through export and import", () => {
+    const parsed = parseDiagramJson(exportDiagramJson(docWithFrame()));
+    expect(parsed.frames).toEqual([frame]);
+  });
+
+  it("defaults to an empty frame list for legacy JSON", () => {
+    const raw = JSON.parse(exportDiagramJson(docWithFrame())) as Record<
+      string,
+      unknown
+    >;
+    delete raw.frames;
+    const parsed = parseDiagramJson(JSON.stringify(raw));
+    expect(parsed.frames).toEqual([]);
+  });
+
+  it("rejects a document with duplicate frame ids", () => {
+    const raw = JSON.parse(exportDiagramJson(docWithFrame())) as Record<
+      string,
+      unknown
+    >;
+    raw.frames = [frame, { ...frame }];
+    expect(() => parseDiagramJson(JSON.stringify(raw))).toThrow(
+      /повторяющийся id рамки/u,
+    );
+  });
+
+  it("rejects a frame outside the schema limits", () => {
+    const raw = JSON.parse(exportDiagramJson(docWithFrame())) as Record<
+      string,
+      unknown
+    >;
+    raw.frames = [{ ...frame, width: 10 }];
+    expect(() => parseDiagramJson(JSON.stringify(raw))).toThrow(
+      /Некорректная диаграмма/u,
+    );
+    raw.frames = [{ ...frame, color: "chartreuse" }];
+    expect(() => parseDiagramJson(JSON.stringify(raw))).toThrow(
+      /Некорректная диаграмма/u,
+    );
   });
 });

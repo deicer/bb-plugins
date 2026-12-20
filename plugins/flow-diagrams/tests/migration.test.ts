@@ -105,6 +105,7 @@ describe("migrateStore", () => {
       migratedFolders: 0,
       migratedDiagrams: 0,
       migratedNotes: 0,
+      migratedAssets: 0,
     });
     expect((await to.listDiagrams())).toHaveLength(1);
     expect((await to.listNotes())).toHaveLength(1);

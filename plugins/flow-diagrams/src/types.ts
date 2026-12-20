@@ -23,6 +23,21 @@ export const nodeKindSchema = z.enum(NODE_KINDS);
 export const nodeColorSchema = z.enum(NODE_COLORS);
 export const diagramDirectionSchema = z.enum(DIAGRAM_DIRECTIONS);
 
+/** Block density: how much air auto-layout leaves between blocks. */
+export const DIAGRAM_SPACINGS = ["compact", "normal", "relaxed"] as const;
+export type DiagramSpacing = (typeof DIAGRAM_SPACINGS)[number];
+export const diagramSpacingSchema = z.enum(DIAGRAM_SPACINGS);
+
+/** A `.md` note or another diagram attached to a block. */
+export const nodeLinkTargetSchema = z
+  .object({
+    kind: z.enum(["note", "diagram"]),
+    id: z.string().min(1).max(160),
+  })
+  .strict();
+
+export type NodeLinkTarget = z.infer<typeof nodeLinkTargetSchema>;
+
 export const diagramNodeSchema = z
   .object({
     id: z.string().min(1).max(80),
@@ -35,6 +50,8 @@ export const diagramNodeSchema = z
     height: z.number().positive().max(4_000),
     /** True once a person dragged the block: layout stops repositioning it. */
     manualPosition: z.boolean(),
+    // Added after V3: old documents parse cleanly with no attachment.
+    linkedTarget: nodeLinkTargetSchema.nullable().optional().default(null),
   })
   .strict();
 
@@ -79,6 +96,22 @@ export const noteSummarySchema = z
   })
   .strict();
 
+/**
+ * A visual zone on the canvas. Frames group blocks for reading only: a node is
+ * never re-parented by being inside one, and deleting a frame keeps its blocks.
+ */
+export const diagramFrameSchema = z
+  .object({
+    id: z.string().min(1).max(80),
+    title: z.string().max(200),
+    color: nodeColorSchema,
+    x: z.number().min(-1_000_000).max(1_000_000),
+    y: z.number().min(-1_000_000).max(1_000_000),
+    width: z.number().min(160).max(8_000),
+    height: z.number().min(120).max(8_000),
+  })
+  .strict();
+
 /** Max length of the per-diagram Markdown notes. */
 export const MAX_NOTES_LENGTH = 100_000;
 
@@ -92,6 +125,10 @@ export const diagramDocumentSchema = z
     // Defaults keep documents stored before V2 parseable.
     folderId: z.string().min(1).max(80).nullable().optional().default(null),
     notes: z.string().max(MAX_NOTES_LENGTH).optional().default(""),
+    // Added after V2: old documents parse as the previous 56×72 spacing.
+    spacing: diagramSpacingSchema.optional().default("normal"),
+    // Added after V5: documents stored earlier simply have no frames.
+    frames: z.array(diagramFrameSchema).max(200).optional().default([]),
     createdAt: z.number().int().nonnegative(),
     updatedAt: z.number().int().nonnegative(),
   })
@@ -122,6 +159,7 @@ export type AllowedSaveExtension = (typeof ALLOWED_SAVE_EXTENSIONS)[number];
 
 export type DiagramNode = z.infer<typeof diagramNodeSchema>;
 export type DiagramEdge = z.infer<typeof diagramEdgeSchema>;
+export type DiagramFrame = z.infer<typeof diagramFrameSchema>;
 export type DiagramDocument = z.infer<typeof diagramDocumentSchema>;
 export type DiagramSummary = z.infer<typeof diagramSummarySchema>;
 export type NoteDocument = z.infer<typeof noteDocumentSchema>;

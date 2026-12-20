@@ -36,6 +36,38 @@ describe("icon set", () => {
     expect(rect?.getAttribute("rx")).toBe("6");
   });
 
+  it("bundles the panel toggle glyphs", () => {
+    for (const name of [
+      "PanelLeftClose",
+      "PanelLeftOpen",
+      "PanelRightClose",
+      "PanelRightOpen",
+    ] as const) {
+      const { container, unmount } = render(<Icon name={name} />);
+      expect(
+        container.querySelector(`svg[data-icon="${name}"]`),
+        `missing ${name}`,
+      ).not.toBeNull();
+      unmount();
+    }
+  });
+
+  it("bundles the spacing glyphs", () => {
+    for (const name of [
+      "FoldVertical",
+      "SlidersHorizontal",
+      "UnfoldVertical",
+    ] as const) {
+      const { container, unmount } = render(<Icon name={name} />);
+      const svg = container.querySelector(`svg[data-icon="${name}"]`);
+      expect(svg, `missing ${name}`).not.toBeNull();
+      expect(svg?.children.length, `empty drawing for ${name}`).toBeGreaterThan(
+        0,
+      );
+      unmount();
+    }
+  });
+
   it("marks decorative icons for accessibility and testability", () => {
     const { container } = render(<Icon name="Settings" />);
     const svg = container.querySelector("svg");
@@ -68,5 +100,66 @@ describe("plugin logo", () => {
     expect(svg?.getAttribute("stroke-width")).toBe("1.9");
     expect(container.querySelectorAll("rect")).toHaveLength(3);
     expect(container.querySelectorAll("path")).toHaveLength(4);
+  });
+});
+
+describe("search, selection and link glyphs", () => {
+  it("bundles every V4 control as a real svg", () => {
+    for (const name of [
+      "Search",
+      "Hand",
+      "MousePointer2",
+      "BookOpen",
+      "CopyPlus",
+      "Unlink",
+      "Network",
+    ] as const) {
+      const { container, unmount } = render(<Icon name={name} />);
+      const svg = container.querySelector(`svg[data-icon="${name}"]`);
+      expect(svg, `missing ${name}`).not.toBeNull();
+      expect(svg?.getAttribute("data-icon-root")).toBe("");
+      expect(svg?.getAttribute("aria-hidden")).toBe("true");
+      expect(
+        svg?.children.length,
+        `empty drawing for ${name}`,
+      ).toBeGreaterThan(0);
+      unmount();
+    }
+  });
+
+  it("bundles the frame, minimap and clipboard glyphs", () => {
+    for (const name of ["Frame", "Map", "ClipboardCopy"] as const) {
+      const { container, unmount } = render(<Icon name={name} />);
+      const svg = container.querySelector(`svg[data-icon="${name}"]`);
+      expect(svg, `missing ${name}`).not.toBeNull();
+      expect(svg?.getAttribute("data-icon-root")).toBe("");
+      expect(svg?.getAttribute("aria-hidden")).toBe("true");
+      expect(
+        svg?.children.length,
+        `empty drawing for ${name}`,
+      ).toBeGreaterThan(0);
+      unmount();
+    }
+  });
+
+  it("bundles the image-upload glyph", () => {
+    const { container } = render(<Icon name="ImagePlus" />);
+    const svg = container.querySelector('svg[data-icon="ImagePlus"]');
+    expect(svg).not.toBeNull();
+    expect(svg?.getAttribute("data-icon-root")).toBe("");
+    expect(svg?.getAttribute("aria-hidden")).toBe("true");
+    expect(svg?.children.length).toBeGreaterThan(0);
+  });
+
+  it("keeps each new glyph distinct", () => {
+    const drawings = (
+      ["Search", "Hand", "MousePointer2", "BookOpen", "CopyPlus", "Unlink"] as const
+    ).map((name) => {
+      const { container, unmount } = render(<Icon name={name} />);
+      const markup = container.querySelector("svg")?.innerHTML ?? "";
+      unmount();
+      return markup;
+    });
+    expect(new Set(drawings).size).toBe(drawings.length);
   });
 });

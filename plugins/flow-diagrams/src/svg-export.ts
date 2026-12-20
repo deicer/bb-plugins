@@ -1,6 +1,7 @@
 import {
   type DiagramDirection,
   type DiagramDocument,
+  type DiagramFrame,
   type DiagramNode,
   type NodeColor,
 } from "./types.ts";
@@ -204,14 +205,27 @@ function wrapText(text: string, width: number, maxLines: number): string[] {
   return kept;
 }
 
+/** Corner radius of a stadium: never wider than the shape itself. */
+export function terminalRadius(node: {
+  width: number;
+  height: number;
+}): number {
+  return Math.max(0, Math.min(28, node.width / 2, node.height / 2));
+}
+
+function diamondPoints(node: DiagramNode): string {
+  const { x, y, width, height } = node;
+  return `${round(x + width / 2)},${round(y)} ${round(x + width)},${round(y + height / 2)} ${round(x + width / 2)},${round(y + height)} ${round(x)},${round(y + height / 2)}`;
+}
+
 function nodeShape(node: DiagramNode, palette: Palette): string {
   const { x, y, width, height } = node;
   const common = `fill="${palette.fill}" stroke="${palette.stroke}" stroke-width="1.5"`;
   switch (node.kind) {
     case "decision":
-      return `<polygon points="${round(x + width / 2)},${round(y)} ${round(x + width)},${round(y + height / 2)} ${round(x + width / 2)},${round(y + height)} ${round(x)},${round(y + height / 2)}" ${common} />`;
+      return `<polygon points="${diamondPoints(node)}" ${common} />`;
     case "terminal":
-      return `<rect x="${round(x)}" y="${round(y)}" width="${round(width)}" height="${round(height)}" rx="${round(height / 2)}" ${common} />`;
+      return `<rect x="${round(x)}" y="${round(y)}" width="${round(width)}" height="${round(height)}" rx="${round(terminalRadius(node))}" ${common} />`;
     case "note":
       return `<rect x="${round(x)}" y="${round(y)}" width="${round(width)}" height="${round(height)}" rx="6" ${common} stroke-dasharray="7 5" />`;
     case "process":
@@ -243,9 +257,40 @@ function nodeText(
   return `<g clip-path="url(#flow-clip-${index})"><text text-anchor="middle" dominant-baseline="middle" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14" fill="${theme.nodeText}">${spans}</text></g>`;
 }
 
+/** Frame header pill + tinted dashed rectangle, always behind the content. */
+function frameShape(
+  frame: DiagramFrame,
+  palette: Palette,
+  theme: ThemeColors,
+): string {
+  const rect = `<rect x="${round(frame.x)}" y="${round(frame.y)}" width="${round(frame.width)}" height="${round(frame.height)}" rx="14" fill="${palette.fill}" fill-opacity="0.45" stroke="${palette.stroke}" stroke-width="1.5" stroke-dasharray="6 4" />`;
+  const title = frame.title.trim();
+  if (title === "") return `<g>${rect}</g>`;
+  // The pill never grows past the frame (a 160 px frame fits a tiny pill), and
+  // the label is cut to the characters that actually fit inside it.
+  const boxHeight = 22;
+  const boxX = frame.x + 10;
+  const boxY = frame.y + 10;
+  const maxBoxWidth = Math.max(48, frame.width - 20);
+  const boxWidth = Math.min(
+    maxBoxWidth,
+    Math.max(40, Math.min(title.length, 42) * 7.2 + 20),
+  );
+  const maxChars = Math.max(1, Math.floor((boxWidth - 16) / 7));
+  const shown =
+    title.length > maxChars
+      ? `${title.slice(0, Math.max(1, maxChars - 1))}…`
+      : title;
+  const pill = `<rect x="${round(boxX)}" y="${round(boxY)}" width="${round(boxWidth)}" height="${boxHeight}" rx="11" fill="${theme.labelBackground}" fill-opacity="0.92" stroke="${palette.stroke}" stroke-width="1" />`;
+  const label = `<text x="${round(boxX + 10)}" y="${round(boxY + boxHeight / 2)}" dominant-baseline="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" font-weight="600" fill="${theme.labelText}">${escapeXml(shown)}</text>`;
+  return `<g>${rect}${pill}${label}</g>`;
+}
+
 export interface SvgExportOptions {
   theme?: SvgTheme;
   padding?: number;
+  /** Omits the opaque page background (for PNG with an alpha channel). */
+  transparent?: boolean;
 }
 
 /**
@@ -271,6 +316,10 @@ export function toStandaloneSvg(
   parts.push(`<title>${escapeXml(doc.title)}</title>`);
   const clipPaths = doc.nodes
     .map((node, index) => {
+      // A diamond must clip text to its diagonal sides, never to a box.
+      if (node.kind === "decision") {
+        return `<clipPath id="flow-clip-${index}"><polygon points="${diamondPoints(node)}" /></clipPath>`;
+      }
       // Tiny imported blocks must not produce a negative-size clip rect.
       const padX = Math.min(6, node.width / 4);
       const padY = Math.min(6, node.height / 4);
@@ -282,12 +331,20 @@ export function toStandaloneSvg(
   parts.push(
     `<defs><marker id="flow-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="${theme.edge}" /></marker>${clipPaths}</defs>`,
   );
-  parts.push(
-    `<rect x="0" y="0" width="${width}" height="${height}" fill="${theme.background}" />`,
-  );
+  if (opts.transparent !== true) {
+    parts.push(
+      `<rect x="0" y="0" width="${width}" height="${height}" fill="${theme.background}" />`,
+    );
+  }
 
   const nodeById = new Map(doc.nodes.map((node) => [node.id, node]));
   parts.push(`<g transform="translate(${round(offsetX)} ${round(offsetY)})">`);
+
+  // Frames first: zones are a background layer behind every edge and block.
+  const frameTheme = opts.theme ?? "light";
+  for (const frame of doc.frames) {
+    parts.push(frameShape(frame, NODE_PALETTE[frame.color][frameTheme], theme));
+  }
 
   for (const edge of doc.edges) {
     const from = nodeById.get(edge.from);
