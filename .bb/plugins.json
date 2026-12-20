@@ -5,6 +5,7 @@
   "plugins": [
     { "name": "session-history", "source": "./plugins/session-history" },
     { "name": "file-manager-multi-host", "source": "./plugins/file-manager-multi-host" },
+    { "name": "open-project-folder", "source": "./plugins/open-project-folder" },
     { "name": "kanban-board", "source": "./plugins/kanban-board" },
     { "name": "clirelay-test", "source": "./plugins/clirelay-test" },
     { "name": "usage-rings", "source": "./plugins/usage-rings" },
