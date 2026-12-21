@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { isAntigravityProvider, toProviderUsage } from "./antigravity-usage.ts";
+import { extractAntigravityAcpCommands, isAntigravityProvider, toProviderUsage } from "./antigravity-usage.ts";
 import {
   contract, hostContract, preferencesSchema, providerUsageContract, providerUsageStatusSchema, usageResponseSchema, usageSchema,
   type Overview, type Usage,
@@ -113,7 +113,12 @@ export default function plugin(bb: BbPluginApi) {
     if (!pending) {
       const attempt: { startedAt: number; failure?: Usage } = { startedAt: Date.now() };
       statusLineAttempts.set(hostId, attempt);
-      pending = host.call("readAntigravityStatusLine", {}, { hostId, timeoutMs: 16_000 })
+      pending = readAntigravityPreferredCommands()
+        .then(preferredCommands => host.call(
+          "readAntigravityStatusLine",
+          preferredCommands.length ? { preferredCommands } : {},
+          { hostId, timeoutMs: 16_000 },
+        ))
         .then(async usage => {
           if (usage.status === "ok") await bb.storage.kv.set(key, usage);
           return usage;
@@ -130,6 +135,17 @@ export default function plugin(bb: BbPluginApi) {
     return !refresh && usage.status !== "ok" && snapshot ? snapshot : usage;
   }
 
+  async function readAntigravityPreferredCommands(): Promise<string[]> {
+    const getSettings = bb.sdk.plugins?.getSettings;
+    if (typeof getSettings !== "function") return [];
+    try {
+      const settings = await getSettings({ pluginId: "provider-acp" });
+      return extractAntigravityAcpCommands(settings.values?.customAgents);
+    } catch {
+      return [];
+    }
+  }
+
   async function readAntigravitySnapshot(
     hostId: string,
     force: boolean,
@@ -139,7 +155,12 @@ export default function plugin(bb: BbPluginApi) {
     if (!force && cached && Date.now() - cached.fetchedAt < ANTIGRAVITY_CACHE_TTL_MS) return cached;
     let pending = !force ? antigravityInflight.get(hostId) : undefined;
     if (!pending) {
-      const request = host.call("readAntigravityUsage", {}, { hostId, timeoutMs: 30_000 })
+      const request = readAntigravityPreferredCommands()
+        .then(preferredCommands => host.call(
+          "readAntigravityUsage",
+          preferredCommands.length ? { preferredCommands } : {},
+          { hostId, timeoutMs: 30_000 },
+        ))
         .then(usage => {
           const snapshot = { fetchedAt: Date.now(), usage };
           if (usage.status !== "error") antigravityCache.set(hostId, snapshot);

@@ -51,7 +51,9 @@ function accountMessage(account: Account) {
     case "expired": return "Сессия истекла. Войдите в аккаунт снова.";
     case "not_installed": return "Провайдер не установлен на этом компьютере.";
     case "error": return account.usage.message ?? "Не удалось получить лимиты.";
-    case "ok": return "Провайдер не сообщил 5-часовой или недельный лимит.";
+    case "ok": return account.usage.planLabel
+      ? `Тариф ${account.usage.planLabel} не отдаёт процентные 5-часовые и недельные лимиты.`
+      : "Провайдер не сообщил 5-часовой или недельный лимит.";
     default: return "Лимиты пока не получены.";
   }
 }
@@ -67,8 +69,11 @@ function ProviderRing({ provider, error, hostId, resetOpen, onShowResets }: {
   const refreshError = refresh.error?.message ?? null;
   const statusLineAt = account?.usage?.status === "ok" ? account.usage.statusLineObservedAt : undefined;
   const statusLineLabel = statusLineAt ? `Снимок statusLine · ${new Date(statusLineAt).toLocaleString()}` : null;
+  const planLabel = account?.usage?.status === "ok" ? account.usage.planLabel : null;
   const resetText = percent !== null && window ? formatResetLabel(window.resetsAt) : null;
-  const summaryLine = percent === null ? "Лимит недоступен" : `${window!.group ? `${window!.group} · ` : ""}${windowLabel(window!)} — осталось ${percent}%`;
+  const summaryLine = percent === null
+    ? (planLabel ? `${planLabel} · без процентных лимитов` : "Лимит недоступен")
+    : `${window!.group ? `${window!.group} · ` : ""}${windowLabel(window!)} — осталось ${percent}%`;
   const ariaLabel = `${provider.displayName}: ${percent === null ? "лимит недоступен" : `${summaryLine}${resetText ? ` · ${resetText}` : ""}`}`;
   const tone = percent === null ? "unknown" : percent <= 5 ? "critical" : percent <= 20 ? "warning" : "normal";
   const resetTarget = account ? { hostId, accountId: account.id } : null;

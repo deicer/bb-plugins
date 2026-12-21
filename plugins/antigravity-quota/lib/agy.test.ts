@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isAntigravityProviderId, parseAgyQuotaOutput } from "./agy.ts";
+import { defaultAgyCandidates, extractAntigravityAcpCommands, isAntigravityProviderId, parseAgyQuotaOutput } from "./agy.ts";
 
 test("detects Antigravity provider IDs", () => {
   assert.equal(isAntigravityProviderId("acp-antigravity-acp"), true);
@@ -45,4 +45,37 @@ test("parses high-precision remaining_fraction and hides untouched reset_time", 
   const untouched = parsed.buckets.find((b) => b.id === "3p-weekly")!;
   assert.equal(untouched.usedPct, 0);
   assert.equal(untouched.resetTime, null);
+});
+
+test("extractAntigravityAcpCommands extracts configured agy binaries and puts them first in candidates", () => {
+  const customAgents = JSON.stringify([
+    { id: "grok", command: "/usr/bin/grok" },
+    { id: "antigravity-acp", command: " /opt/nodetool/agy " },
+    { id: "antigravity", command: "/opt/nodetool/agy" },
+  ]);
+  assert.deepEqual(extractAntigravityAcpCommands(customAgents), ["/opt/nodetool/agy"]);
+  assert.deepEqual(extractAntigravityAcpCommands("{broken"), []);
+
+  const candidates = defaultAgyCandidates(["/opt/nodetool/agy", "agy"]);
+  assert.equal(candidates[0], "/opt/nodetool/agy");
+  assert.equal(candidates[1], "agy");
+  assert.equal(new Set(candidates).size, candidates.length);
+});
+
+test("returns an explicit error when agy reports empty quota buckets (Workspace/Team tier)", () => {
+  const raw = JSON.stringify({
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          { name: "Gemini Models", description: "Contact your administrator", buckets: [] },
+          { name: "Third-Party Models", description: "Not included", buckets: [] },
+        ],
+      },
+    },
+  });
+  const parsed = parseAgyQuotaOutput(raw, 1_700_000_000_000);
+  assert.equal(parsed.status, "error");
+  assert.match(parsed.message, /не отдаёт процентные/i);
 });

@@ -42,6 +42,31 @@ export function isAntigravityProvider(provider: { id: string }): boolean {
   return /^(acp-)?antigravity(-acp)?$/i.test(provider.id);
 }
 
+const customAcpAgentSchema = z.object({
+  id: z.string().optional(),
+  command: z.string().optional(),
+});
+
+export function extractAntigravityAcpCommands(customAgentsRaw: unknown): string[] {
+  if (typeof customAgentsRaw !== "string" || !customAgentsRaw.trim()) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(customAgentsRaw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const commands = new Set<string>();
+  for (const item of parsed) {
+    const entry = customAcpAgentSchema.safeParse(item);
+    if (!entry.success) continue;
+    const id = entry.data.id?.trim();
+    const command = entry.data.command?.trim();
+    if (id && command && isAntigravityProvider({ id })) commands.add(command);
+  }
+  return Array.from(commands);
+}
+
 function classifyFailure(text: string): Usage {
   if (/session expired|token expired|re-?auth|re-?login/i.test(text)) {
     return { status: "expired", message: "Сессия Google Antigravity истекла. Войдите снова." };
@@ -118,11 +143,16 @@ function killProcessTree(child: ChildProcess) {
   }
 }
 
-export function defaultAgyCandidates(): string[] {
-  const candidates = ["agy"];
+export function defaultAgyCandidates(preferredCommands?: readonly string[]): string[] {
+  const candidates = new Set<string>();
+  for (const command of preferredCommands ?? []) {
+    const trimmed = command.trim();
+    if (trimmed) candidates.add(trimmed);
+  }
+  candidates.add("agy");
   const localBin = join(homedir(), ".local", "bin", process.platform === "win32" ? "agy.exe" : "agy");
-  if (existsSync(localBin)) candidates.push(localBin);
-  return candidates;
+  if (existsSync(localBin)) candidates.add(localBin);
+  return Array.from(candidates);
 }
 
 type SpawnFn = (command: string, args: readonly string[], options: Record<string, unknown>) => ChildProcess;
@@ -204,10 +234,10 @@ function runCandidate(command: string, signal: AbortSignal | undefined, spawnFn:
 
 export async function readAntigravityUsage(
   signal?: AbortSignal,
-  options?: { spawn?: SpawnFn; candidates?: readonly string[]; timeoutMs?: number },
+  options?: { spawn?: SpawnFn; candidates?: readonly string[]; preferredCommands?: readonly string[]; timeoutMs?: number },
 ): Promise<Usage> {
   const spawnFn: SpawnFn = options?.spawn ?? ((cmd, args, opts) => spawn(cmd, [...args], opts));
-  const candidates = options?.candidates ?? defaultAgyCandidates();
+  const candidates = options?.candidates ?? defaultAgyCandidates(options?.preferredCommands);
   const timeoutMs = options?.timeoutMs ?? TIMEOUT_MS;
 
   let lastNotFound = false;

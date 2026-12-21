@@ -1,5 +1,5 @@
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
-import { isAntigravityProviderId } from "./lib/agy.ts";
+import { extractAntigravityAcpCommands, isAntigravityProviderId } from "./lib/agy.ts";
 import {
   hostContract,
   ledgerStateSchema,
@@ -89,6 +89,17 @@ export default function plugin(bb: BbPluginApi) {
     bb.realtime.publish("quota-updated", { at: state.lastPollAt ?? Date.now() });
   }
 
+  async function readAntigravityPreferredCommands(signal?: AbortSignal): Promise<string[]> {
+    const getSettings = bb.sdk.plugins?.getSettings;
+    if (typeof getSettings !== "function") return [];
+    try {
+      const settings = await getSettings({ pluginId: "provider-acp", signal });
+      return extractAntigravityAcpCommands(settings.values?.customAgents);
+    } catch {
+      return [];
+    }
+  }
+
   async function resolveHostId(preferredHostId?: string | null): Promise<string | null> {
     if (preferredHostId) return preferredHostId;
     try {
@@ -126,7 +137,12 @@ export default function plugin(bb: BbPluginApi) {
 
     let snapshot;
     try {
-      snapshot = await host.call("readQuota", {}, { hostId, signal: options.signal, timeoutMs: 30_000 });
+      const preferredCommands = await readAntigravityPreferredCommands(options.signal);
+      snapshot = await host.call(
+        "readQuota",
+        preferredCommands.length ? { preferredCommands } : {},
+        { hostId, signal: options.signal, timeoutMs: 30_000 },
+      );
     } catch {
       const next: LedgerState = {
         ...current,

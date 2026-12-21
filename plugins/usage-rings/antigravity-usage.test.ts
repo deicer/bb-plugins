@@ -3,7 +3,8 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 import { test } from "node:test";
-import { isAntigravityProvider, parseAntigravityUsage, readAntigravityUsage, toProviderUsage } from "./antigravity-usage.ts";
+import { defaultAgyCandidates, extractAntigravityAcpCommands, isAntigravityProvider, parseAntigravityUsage, readAntigravityUsage, toProviderUsage } from "./antigravity-usage.ts";
+import { parseStatusLineQuota } from "./antigravity-statusline.ts";
 import { remainingPercent, selectWindow } from "./limits.ts";
 
 const samplePayload = JSON.stringify({
@@ -160,4 +161,53 @@ test("toProviderUsage formats multi-group windows with 5h before 7d, single-grou
   const err = toProviderUsage({ status: "error", message: "boom" });
   assert.equal(err.status, "error");
   assert.equal(err.message, "boom");
+});
+
+test("extractAntigravityAcpCommands reads configured agy commands from provider-acp customAgents and prioritizes them", () => {
+  const customAgents = JSON.stringify([
+    { id: "grok", displayName: "Grok", command: "/usr/local/bin/grok" },
+    { id: "antigravity-acp", displayName: "Google Antigravity", command: " /opt/nodetool/agy " },
+    { id: "antigravity", displayName: "Dup", command: "/opt/nodetool/agy" },
+    { id: "acp-antigravity", displayName: "Alt", command: "/custom/bin/agy" },
+    { id: "broken" },
+  ]);
+  assert.deepEqual(extractAntigravityAcpCommands(customAgents), ["/opt/nodetool/agy", "/custom/bin/agy"]);
+  assert.deepEqual(extractAntigravityAcpCommands("not-json"), []);
+  assert.deepEqual(extractAntigravityAcpCommands(undefined), []);
+
+  const candidates = defaultAgyCandidates(["/opt/nodetool/agy", "agy", ""]);
+  assert.equal(candidates[0], "/opt/nodetool/agy");
+  assert.equal(candidates[1], "agy");
+  assert.equal(new Set(candidates).size, candidates.length);
+});
+
+test("parseStatusLineQuota handles Workspace/Team envelope without quota buckets and preserves account metadata", () => {
+  const team = parseStatusLineQuota({
+    buckets: {},
+    email: "user@company.com",
+    plan_tier: "Gemini Teams Premium",
+  }, 456);
+  assert.deepEqual(team, {
+    status: "ok",
+    windows: [],
+    accountEmail: "user@company.com",
+    planLabel: "Gemini Teams Premium",
+    statusLineObservedAt: 456,
+  });
+
+  const withQuota = parseStatusLineQuota({
+    buckets: { "gemini-5h": { remaining_fraction: 0.8, reset_time: "2026-12-22T00:00:00Z" } },
+    email: "personal@gmail.com",
+    plan_tier: "Google AI Pro",
+  }, 789);
+  assert.deepEqual(withQuota, {
+    status: "ok",
+    windows: [{ group: "Gemini Models", label: "Five-hour limit", usedPercent: 20, resetsAt: "2026-12-22T00:00:00Z" }],
+    accountEmail: "personal@gmail.com",
+    planLabel: "Google AI Pro",
+    statusLineObservedAt: 789,
+  });
+
+  const empty = parseStatusLineQuota({ buckets: {} }, 999);
+  assert.equal(empty.status, "error");
 });

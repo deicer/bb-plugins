@@ -50,8 +50,14 @@ export const resetOutcomeSchema = z.enum(["reset", "nothingToReset", "noCredit",
 export const hostContract = {
   readResets: { input: z.object({ expectedEmail: z.string().min(1) }).strict(), output: resetsSchema },
   consumeReset: { input: z.object({ expectedEmail: z.string().min(1), ...consumeFields }).strict(), output: resetOutcomeSchema },
-  readAntigravityUsage: { input: z.object({}).strict(), output: usageSchema },
-  readAntigravityStatusLine: { input: z.object({}).strict(), output: usageSchema },
+  readAntigravityUsage: {
+    input: z.object({ preferredCommands: z.array(z.string().min(1)).max(16).optional() }).strict(),
+    output: usageSchema,
+  },
+  readAntigravityStatusLine: {
+    input: z.object({ preferredCommands: z.array(z.string().min(1)).max(16).optional() }).strict(),
+    output: usageSchema,
+  },
 } satisfies PluginRpcContract;
 export const resetHostContract = hostContract;
 export type Resets = z.infer<typeof resetsSchema>;

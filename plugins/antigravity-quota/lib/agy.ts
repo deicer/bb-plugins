@@ -41,6 +41,31 @@ export function isAntigravityProviderId(providerId: string | null | undefined): 
   return typeof providerId === "string" && /^(acp-)?antigravity(-acp)?$/i.test(providerId);
 }
 
+const customAcpAgentSchema = z.object({
+  id: z.string().optional(),
+  command: z.string().optional(),
+});
+
+export function extractAntigravityAcpCommands(customAgentsRaw: unknown): string[] {
+  if (typeof customAgentsRaw !== "string" || !customAgentsRaw.trim()) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(customAgentsRaw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const commands = new Set<string>();
+  for (const item of parsed) {
+    const entry = customAcpAgentSchema.safeParse(item);
+    if (!entry.success) continue;
+    const id = entry.data.id?.trim();
+    const command = entry.data.command?.trim();
+    if (id && command && isAntigravityProviderId(id)) commands.add(command);
+  }
+  return Array.from(commands);
+}
+
 function classifyWindow(bucket: z.infer<typeof agyBucketSchema>): "5h" | "weekly" | "other" {
   if (bucket.window && /^(5h|5[- ]?hours?|five[- ]?hour)$/i.test(bucket.window)) return "5h";
   if (bucket.window && /^(weekly|7d|week)$/i.test(bucket.window)) return "weekly";
@@ -105,6 +130,14 @@ export function parseAgyQuotaOutput(stdout: string, observedAt = Date.now()): Ho
     }),
   );
 
+  if (buckets.length === 0) {
+    return {
+      status: "error",
+      observedAt,
+      message: "Текущий тариф Google Antigravity не отдаёт процентные 5-часовые и недельные лимиты.",
+    };
+  }
+
   return hostSnapshotSchema.parse({ status: "ok", observedAt, buckets });
 }
 
@@ -120,11 +153,16 @@ function killProcessTree(child: ChildProcess) {
   }
 }
 
-export function defaultAgyCandidates(): string[] {
-  const candidates = ["agy"];
+export function defaultAgyCandidates(preferredCommands?: readonly string[]): string[] {
+  const candidates = new Set<string>();
+  for (const command of preferredCommands ?? []) {
+    const trimmed = command.trim();
+    if (trimmed) candidates.add(trimmed);
+  }
+  candidates.add("agy");
   const localBin = join(homedir(), ".local", "bin", process.platform === "win32" ? "agy.exe" : "agy");
-  if (existsSync(localBin)) candidates.push(localBin);
-  return candidates;
+  if (existsSync(localBin)) candidates.add(localBin);
+  return Array.from(candidates);
 }
 
 type SpawnFn = (command: string, args: readonly string[], options: Record<string, unknown>) => ChildProcess;
@@ -206,10 +244,10 @@ function runCandidate(command: string, signal: AbortSignal | undefined, spawnFn:
 
 export async function readAgyQuota(
   signal?: AbortSignal,
-  options?: { spawn?: SpawnFn; candidates?: readonly string[]; timeoutMs?: number },
+  options?: { spawn?: SpawnFn; candidates?: readonly string[]; preferredCommands?: readonly string[]; timeoutMs?: number },
 ): Promise<HostSnapshot> {
   const spawnFn: SpawnFn = options?.spawn ?? ((cmd, args, opts) => spawn(cmd, [...args], opts));
-  const candidates = options?.candidates ?? defaultAgyCandidates();
+  const candidates = options?.candidates ?? defaultAgyCandidates(options?.preferredCommands);
   const timeoutMs = options?.timeoutMs ?? TIMEOUT_MS;
   const observedAt = Date.now();
 

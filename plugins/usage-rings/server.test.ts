@@ -557,3 +557,62 @@ test("exposes Google Antigravity via provider-usage.v1 with shared cache, skips 
   assert.deepEqual(afterNative.resources, []);
   host2Status = "connected";
 });
+
+test("forwards provider-acp customAgents command for Antigravity to host readAntigravityUsage", async () => {
+  const receivedInputs: unknown[] = [];
+  let handlers: Record<string, (input: unknown, context: unknown) => Promise<unknown>> = {};
+  const bb = {
+    settings,
+    hosts: {
+      experimental_client: () => ({
+        call: async (method: string, input: unknown) => {
+          if (method !== "readAntigravityUsage") throw new Error(`unexpected ${method}`);
+          receivedInputs.push(input);
+          return {
+            status: "ok",
+            accountEmail: null,
+            planLabel: null,
+            windows: [{ label: "Five-hour limit", usedPercent: 1, resetsAt: null, group: "Gemini Models" }],
+          };
+        },
+      }),
+    },
+    storage: { kv: { get: async () => undefined, set: async () => {} } },
+    sdk: {
+      system: { config: async () => ({ primaryHostId: "host-1" }) },
+      providers: {
+        list: async (args?: { capability?: string }) =>
+          args?.capability === "usage" ? [] : [{ id: "acp-antigravity-acp", displayName: "Google Antigravity" }],
+      },
+      plugins: {
+        getSettings: async ({ pluginId }: { pluginId: string }) => {
+          assert.equal(pluginId, "provider-acp");
+          return {
+            ok: true,
+            schema: {},
+            values: {
+              customAgents: JSON.stringify([
+                { id: "antigravity-acp", displayName: "Google Antigravity", command: "/opt/nodetool/antigravity/agy", args: ["acp"] },
+              ]),
+            },
+          };
+        },
+        callRpc: async () => ({
+          machines: [{ id: "host-1", displayName: "Laptop", status: "connected", error: null, providers: [] }],
+        }),
+      },
+    },
+    rpc: {
+      register: (_contract: unknown, registered: Record<string, (input: unknown, context: unknown) => Promise<unknown>>) => {
+        Object.assign(handlers, registered);
+      },
+      experimental_invalidate: () => {},
+    },
+    events: { on: () => {} },
+  } as unknown as BbPluginApi;
+  plugin(bb);
+
+  const overview = contract.overview.output.parse(await handlers.overview!({ hostId: "host-1" }, {}));
+  assert.equal(overview.providers[0]!.id, "acp-antigravity-acp");
+  assert.deepEqual(receivedInputs, [{ preferredCommands: ["/opt/nodetool/antigravity/agy"] }]);
+});

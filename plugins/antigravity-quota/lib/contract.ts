@@ -127,7 +127,9 @@ export const dashboardSchema = z.object({
 
 export const hostContract = {
   readQuota: {
-    input: z.object({}).strict(),
+    input: z.object({
+      preferredCommands: z.array(z.string().min(1)).max(16).optional(),
+    }).strict(),
     output: hostSnapshotSchema,
   },
 } satisfies PluginRpcContract;
