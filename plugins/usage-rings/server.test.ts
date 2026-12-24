@@ -26,6 +26,7 @@ test("shares the statusLine interval between rings and Provider Usage, preserves
   const bb = {
     settings: { define: () => ({ get: async () => ({ antigravitySource: source, antigravityStatusLineInterval: interval }), onChange: () => {} }) },
     hosts: { experimental_client: () => ({ call: async (method: string) => {
+      if (method === "readAntigravityUsage") return { status: "ok", accountEmail: null, planLabel: null, windows: [] };
       assert.equal(method, "readAntigravityStatusLine");
       statusLineReads++;
       return current;
@@ -53,9 +54,9 @@ test("shares the statusLine interval between rings and Provider Usage, preserves
   const panelStatusLine = async (machineName: string) => contract.panelStatusLine.output.parse(
     await handlers.panelStatusLine!({ machineName, selectedHostId: null }, {}));
 
-  assert.equal((await overview()).providers[0]?.accounts[0]?.id, "native");
+  assert.equal((await overview()).providers[0]?.accounts[0]?.usage?.status, "ok");
   assert.equal(await panelStatusLine("Mac"), null);
-  assert.deepEqual(nativeReads.at(-1), [providerId]);
+  assert.ok(nativeReads.every(ids => !ids.includes(providerId)));
   nativeReads.length = 0;
   source = "statusLine";
   assert.equal((await overview(true)).providers[0]?.accounts[0]?.usage?.status, "error");
@@ -334,9 +335,11 @@ test("defaults Google Antigravity to disabled when agy CLI is not installed", as
   assert.equal(result.providers[0]!.enabled, false);
 });
 
-test("skips provider-usage.v1 resources already aggregated by bb--provider-usage to avoid duplicate accounts", async () => {
+test("routes Antigravity through the quota worker and skips duplicate provider resources", async () => {
   const values = new Map<string, unknown>();
   const getResourceCalls: string[] = [];
+  const nativeRequests: string[][] = [];
+  const hostCalls: string[] = [];
   let handlers: Record<string, (input: unknown, context: unknown) => Promise<unknown>>;
   const nativeProviders = [
     { id: "codex", displayName: "Codex" },
@@ -350,7 +353,10 @@ test("skips provider-usage.v1 resources already aggregated by bb--provider-usage
   ];
   const bb = {
     settings,
-    hosts: { experimental_client: () => ({ call: async () => { throw new Error("should not call host"); } }) },
+    hosts: { experimental_client: () => ({ call: async (method: string) => {
+      hostCalls.push(method);
+      return { status: "ok", accountEmail: null, planLabel: null, windows: [] };
+    } }) },
     storage: { kv: { get: async (key: string) => values.get(key), set: async (key: string, value: unknown) => { values.set(key, value); } } },
     sdk: {
       system: { config: async () => ({ primaryHostId: "host-1" }) },
@@ -360,6 +366,7 @@ test("skips provider-usage.v1 resources already aggregated by bb--provider-usage
           args?.method ? discovered.filter(entry => entry.method === args.method) : discovered,
         callRpc: async ({ pluginId, method, input }: { pluginId: string; method: string; input: any }) => {
           if (pluginId === "bb--provider-usage") {
+            nativeRequests.push(input.providerIds);
             return {
               machines: [{
                 id: "host-1",
@@ -372,12 +379,6 @@ test("skips provider-usage.v1 resources already aggregated by bb--provider-usage
                     providerId: "codex",
                     displayName: "Codex",
                     usage: { status: "ok", accountEmail: "u@example.com", planLabel: "Prolite", windows: [{ label: "Weekly limit", usedPercent: 29, resetsAt: null }] },
-                  },
-                  {
-                    id: 'provider-acp:["host-1","acp-antigravity"]',
-                    providerId: "acp-antigravity",
-                    displayName: "Antigravity",
-                    usage: { status: "ok", accountEmail: null, planLabel: null, windows: [{ label: "Weekly · Gemini", usedPercent: 88, resetsAt: null }] },
                   },
                 ],
               }],
@@ -404,6 +405,9 @@ test("skips provider-usage.v1 resources already aggregated by bb--provider-usage
   const agy = result.providers.find(p => p.id === "acp-antigravity");
   assert.equal(codex?.accounts.length, 1);
   assert.equal(agy?.accounts.length, 1);
+  assert.equal(agy?.accounts[0]?.usage?.status, "ok");
+  assert.deepEqual(hostCalls, ["readAntigravityUsage"]);
+  assert.deepEqual(nativeRequests, [[], ["codex"]]);
   assert.deepEqual(getResourceCalls, []);
 });
 

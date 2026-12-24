@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { defaultAgyCandidates } from "./antigravity-usage.ts";
+import { defaultAgyCandidates, quotaCommand } from "./antigravity-usage.ts";
 import type { Usage } from "./contract.ts";
 
 const run = promisify(execFile);
@@ -114,13 +114,15 @@ export async function readAntigravityStatusLine(signal?: AbortSignal): Promise<U
   if (process.platform !== "darwin" && process.platform !== "linux") {
     return { status: "error", message: "Источник statusLine доступен на macOS и Linux." };
   }
+  // The PTY child inherits the probe's sandbox across fork and exec.
+  const { file, args } = quotaCommand("python3", ["-c", probe, ...defaultAgyCandidates()]);
   try {
-    const { stdout } = await run("python3", ["-c", probe, ...defaultAgyCandidates()], { signal, timeout: 14_000, maxBuffer: 128 * 1024 });
+    const { stdout } = await run(file, args, { signal, timeout: 14_000, maxBuffer: 128 * 1024 });
     return parseStatusLineQuota(stdout.trim() ? JSON.parse(stdout) : null, Date.now());
   } catch (error) {
     signal?.throwIfAborted();
     const code = (error as { code?: string | number }).code;
-    if (code === "ENOENT") return { status: "error", message: "Для источника statusLine нужен Python 3." };
+    if (code === (file === "python3" ? "ENOENT" : 127)) return { status: "error", message: "Для источника statusLine нужен Python 3." };
     if (code === 2) return { status: "not_installed", message: "Antigravity CLI (agy) не найден на этом компьютере." };
     return { status: "error", message: "Не удалось прочитать statusLine Antigravity CLI." };
   }

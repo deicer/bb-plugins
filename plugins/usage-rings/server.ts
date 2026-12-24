@@ -171,7 +171,6 @@ export default function plugin(bb: BbPluginApi) {
     providers: { id: string; displayName: string }[],
     saved: readonly ProviderPreference[],
     nativeAccountIds: ReadonlySet<string>,
-    skipAntigravity: boolean,
     refresh = false,
     signal?: AbortSignal,
   ): Promise<ExternalResourceEntry[]> {
@@ -203,7 +202,7 @@ export default function plugin(bb: BbPluginApi) {
       }
       const matching = listed.resources.filter(resource =>
         (resource.scope.kind !== "host" || resource.scope.hostId === hostId)
-        && (!skipAntigravity || !isAntigravityProvider({ id: resource.providerId })));
+        && !isAntigravityProvider({ id: resource.providerId }));
       return Promise.all(matching.map(async (resource): Promise<ExternalResourceEntry | null> => {
         // Built-in providers (provider-codex, provider-acp, …) also expose
         // provider-usage.v1 resources that bb--provider-usage already aggregates
@@ -263,13 +262,10 @@ export default function plugin(bb: BbPluginApi) {
     ]);
     const useStatusLine = antigravitySource === "statusLine";
     const nativeUsageIds = new Set(usageRoster.map(provider => provider.id));
-    const hasNativeAntigravity = usageRoster.some(isAntigravityProvider);
-    const antigravityProviders = hasNativeAntigravity
-      ? []
-      : allProviders.filter(provider => !nativeUsageIds.has(provider.id) && isAntigravityProvider(provider));
-    const antigravityIds = new Set(antigravityProviders.map(provider => provider.id));
-    const statusLineProviders = useStatusLine ? [...usageRoster, ...antigravityProviders].filter(isAntigravityProvider) : [];
-    const statusLineIds = new Set(statusLineProviders.map(provider => provider.id));
+    // Both native and external ACP reads can start agy without the host worker's MCP restrictions.
+    const nativeAntigravity = usageRoster.filter(isAntigravityProvider);
+    const quotaProviders = nativeAntigravity.length ? nativeAntigravity : allProviders.filter(isAntigravityProvider);
+    const antigravityIds = new Set(quotaProviders.map(provider => provider.id));
     const input = { force: false, machineIds: selectedHost ? [selectedHost] : null, providerIds: [] as string[], maxAgeMs: 60_000 };
     let machine: Awaited<ReturnType<typeof getUsage>>["machines"][number] | undefined;
     let antigravityUsage: Usage | null = null;
@@ -277,10 +273,10 @@ export default function plugin(bb: BbPluginApi) {
     try {
       const inventory = await getUsage(input, signal);
       machine = selectedHost ? inventory.machines.find(m => m.id === selectedHost) : inventory.machines.find(m => m.status === "connected");
-      const enabledNative = usageRoster.filter(provider => !statusLineIds.has(provider.id)
+      const enabledNative = usageRoster.filter(provider => !antigravityIds.has(provider.id)
         && (saved.find(p => p.id === provider.id)?.enabled
           ?? machine?.providers.some(p => p.providerId === provider.id && p.usage?.status !== "not_installed") ?? false));
-      const enabledAntigravity = (useStatusLine ? statusLineProviders : antigravityProviders)
+      const enabledAntigravity = quotaProviders
         .filter(provider => saved.find(p => p.id === provider.id)?.enabled ?? true);
       if (machine?.status === "connected") {
         const machineId = machine.id;
@@ -303,7 +299,7 @@ export default function plugin(bb: BbPluginApi) {
     }
     const nativeAccountIds = new Set((machine?.providers ?? []).map(provider => provider.id));
     let external: ExternalResourceEntry[] = [];
-    try { external = await readExternalUsage(selectedHost, allProviders, saved, nativeAccountIds, useStatusLine, force, signal); } catch { /* Native provider limits remain available. */ }
+    try { external = await readExternalUsage(selectedHost, allProviders, saved, nativeAccountIds, force, signal); } catch { /* Native provider limits remain available. */ }
     const seenRosterIds = new Set([...nativeUsageIds, ...antigravityIds]);
     const externalProviders = [] as { id: string; displayName: string; logoUrl?: string | null; icon?: Overview["providers"][number]["icon"]; strings?: Overview["providers"][number]["strings"] }[];
     for (const resource of external) {
@@ -313,9 +309,9 @@ export default function plugin(bb: BbPluginApi) {
         id: resource.providerId, displayName: resource.displayName, logoUrl: null, icon: null, strings: null,
       });
     }
-    const roster = [...usageRoster, ...antigravityProviders, ...externalProviders];
+    const roster = [...usageRoster, ...quotaProviders.filter(p => !nativeUsageIds.has(p.id)), ...externalProviders];
     const providers = roster.map(provider => {
-      const accounts = antigravityIds.has(provider.id) || statusLineIds.has(provider.id)
+      const accounts = antigravityIds.has(provider.id)
         ? (antigravityUsage ? [{ id: `${provider.id}-account`, accountLabel: null, usage: antigravityUsage }] : [])
         : [
           ...(machine?.providers.filter(p => p.providerId === provider.id) ?? []),

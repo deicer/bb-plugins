@@ -10,6 +10,20 @@ const MAX_STDERR_BYTES = 64 * 1024;
 const TIMEOUT_MS = 25_000;
 const AGY_ARGS = ["--print", "/usage", "--output-format", "json", "--print-timeout", "20s"] as const;
 
+// Even /usage starts configured MCP servers, which can open OAuth tabs.
+// Restrict only this child process. Never retry without the sandbox on macOS.
+function quotaCommand(command: string) {
+  if (process.platform !== "darwin") return { file: command, args: AGY_ARGS };
+  return {
+    file: "/usr/bin/sandbox-exec",
+    args: [
+      "-D", `MCP=${join(homedir(), ".gemini", "config", "mcp_config.json")}`,
+      "-p", '(version 1)(allow default)(deny file-read* (literal (param "MCP")))',
+      "/usr/bin/env", command, ...AGY_ARGS,
+    ],
+  };
+}
+
 const agyBucketSchema = z.object({
   id: z.string().optional(),
   name: z.string().min(1),
@@ -145,7 +159,8 @@ function runCandidate(command: string, signal: AbortSignal | undefined, spawnFn:
       resolve({ code: null, stdout: "", stderr: "", notFound: false, overflow: false, timedOut: false, aborted: true });
       return;
     }
-    const child = spawnFn(command, AGY_ARGS, {
+    const { file, args } = quotaCommand(command);
+    const child = spawnFn(file, args, {
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
       detached: process.platform !== "win32",
@@ -195,11 +210,13 @@ function runCandidate(command: string, signal: AbortSignal | undefined, spawnFn:
     });
 
     child.once("error", (error: NodeJS.ErrnoException) => {
-      finish({ code: null, stdout, stderr, notFound: error.code === "ENOENT", overflow, timedOut, aborted });
+      finish({ code: null, stdout, stderr, notFound: file === command && error.code === "ENOENT", overflow, timedOut, aborted });
     });
 
     child.once("close", (code) => {
-      finish({ code, stdout, stderr, notFound: false, overflow, timedOut, aborted });
+      // env reports a missing agy via exit 127, so try the local bin path next.
+      const notFound = process.platform === "darwin" && code === 127;
+      finish({ code, stdout, stderr, notFound, overflow, timedOut, aborted });
     });
   });
 }
