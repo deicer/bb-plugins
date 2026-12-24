@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import type { ChildProcess } from "node:child_process";
+import { homedir } from "node:os";
+import { ChildProcess } from "node:child_process";
 import { test } from "node:test";
 import { isAntigravityProvider, parseAntigravityUsage, readAntigravityUsage, toProviderUsage } from "./antigravity-usage.ts";
 import { remainingPercent, selectWindow } from "./limits.ts";
@@ -95,13 +96,15 @@ test("classifies auth errors and redacts raw stderr diagnostics", () => {
 
 test("readAntigravityUsage falls back across candidate paths and reports not_installed when missing", async () => {
   const tried: string[] = [];
-  const spawnMock = (command: string) => {
+  const spawnMock = (file: string, args: readonly string[]) => {
+    const command = process.platform === "darwin" ? args[5]! : file;
     tried.push(command);
     const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), pid: undefined, exitCode: null });
     queueMicrotask(() => {
       if (command === "agy") {
         const error = Object.assign(new Error("spawn agy ENOENT"), { code: "ENOENT" });
-        child.emit("error", error);
+        if (process.platform === "darwin") child.emit("close", 127);
+        else child.emit("error", error);
       } else {
         child.stdout.end(samplePayload);
         child.emit("close", 0);
@@ -116,12 +119,40 @@ test("readAntigravityUsage falls back across candidate paths and reports not_ins
   const missing = await readAntigravityUsage(undefined, {
     spawn: () => {
       const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), pid: undefined, exitCode: null });
-      queueMicrotask(() => child.emit("error", Object.assign(new Error("ENOENT"), { code: "ENOENT" })));
+      queueMicrotask(() => {
+        if (process.platform === "darwin") child.emit("close", 127);
+        else child.emit("error", Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
+      });
       return child as unknown as ChildProcess;
     },
     candidates: ["agy"],
   });
   assert.equal(missing.status, "not_installed");
+});
+
+test("macOS quota probes restrict MCP on every candidate and fail closed", { skip: process.platform !== "darwin" }, async () => {
+  const attempts: string[] = [];
+  const result = await readAntigravityUsage(undefined, {
+    candidates: ["agy", "/local bin/agy", "/unused/agy"],
+    spawn(file, args) {
+      assert.equal(file, "/usr/bin/sandbox-exec");
+      assert.deepEqual(args.slice(0, 5), [
+        "-D", `MCP=${homedir()}/.gemini/config/mcp_config.json`,
+        "-p", '(version 1)(allow default)(deny file-read* (literal (param "MCP")))',
+        "/usr/bin/env",
+      ]);
+      attempts.push(args[5]!);
+      assert.deepEqual(args.slice(6, 8), ["--print", "/usage"]);
+      const child = new ChildProcess();
+      queueMicrotask(() => {
+        if (attempts.length === 1) child.emit("close", 127);
+        else child.emit("error", Object.assign(new Error("sandbox unavailable"), { code: "ENOENT" }));
+      });
+      return child;
+    },
+  });
+  assert.deepEqual(attempts, ["agy", "/local bin/agy"]);
+  assert.equal(result.status, "error");
 });
 
 test("toProviderUsage formats multi-group windows with 5h before 7d, single-group kinds, and error/auth statuses", () => {

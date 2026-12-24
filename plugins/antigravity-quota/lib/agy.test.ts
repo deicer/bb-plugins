@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { ChildProcess } from "node:child_process";
+import { homedir } from "node:os";
 import { test } from "node:test";
-import { isAntigravityProviderId, parseAgyQuotaOutput } from "./agy.ts";
+import { isAntigravityProviderId, parseAgyQuotaOutput, readAgyQuota } from "./agy.ts";
 
 test("detects Antigravity provider IDs", () => {
   assert.equal(isAntigravityProviderId("acp-antigravity-acp"), true);
@@ -45,4 +47,29 @@ test("parses high-precision remaining_fraction and hides untouched reset_time", 
   const untouched = parsed.buckets.find((b) => b.id === "3p-weekly")!;
   assert.equal(untouched.usedPct, 0);
   assert.equal(untouched.resetTime, null);
+});
+
+test("macOS quota probes restrict MCP on every candidate and fail closed", { skip: process.platform !== "darwin" }, async () => {
+  const attempts: string[] = [];
+  const result = await readAgyQuota(undefined, {
+    candidates: ["agy", "/local bin/agy", "/unused/agy"],
+    spawn(file, args) {
+      assert.equal(file, "/usr/bin/sandbox-exec");
+      assert.deepEqual(args.slice(0, 5), [
+        "-D", `MCP=${homedir()}/.gemini/config/mcp_config.json`,
+        "-p", '(version 1)(allow default)(deny file-read* (literal (param "MCP")))',
+        "/usr/bin/env",
+      ]);
+      attempts.push(args[5]!);
+      assert.deepEqual(args.slice(6, 8), ["--print", "/usage"]);
+      const child = new ChildProcess();
+      queueMicrotask(() => {
+        if (attempts.length === 1) child.emit("close", 127);
+        else child.emit("error", Object.assign(new Error("sandbox unavailable"), { code: "ENOENT" }));
+      });
+      return child;
+    },
+  });
+  assert.deepEqual(attempts, ["agy", "/local bin/agy"]);
+  assert.equal(result.status, "error");
 });
