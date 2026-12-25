@@ -10,6 +10,11 @@ const bucket = z.object({
   reset_time: z.iso.datetime({ offset: true }).nullish(),
   disabled: z.boolean().optional(),
 });
+const envelopeSchema = z.object({
+  buckets: z.record(z.string(), z.unknown()).optional(),
+  email: z.string().nullable().optional(),
+  plan_tier: z.string().nullable().optional(),
+});
 const windows = [
   ["gemini-5h", "Gemini Models", "Five-hour limit"],
   ["gemini-weekly", "Gemini Models", "Weekly limit"],
@@ -17,20 +22,36 @@ const windows = [
   ["3p-weekly", "Claude and GPT models", "Weekly limit"],
 ] as const;
 
+function cleanOptionalText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed || null;
+}
+
 export function parseStatusLineQuota(input: unknown, observedAt: number): Usage {
   const parsed = z.record(z.string(), z.unknown()).safeParse(input);
-  const quota = parsed.success ? parsed.data : {};
+  const raw = parsed.success ? parsed.data : {};
+  const isEnvelope = "buckets" in raw || "email" in raw || "plan_tier" in raw;
+  const envelope = isEnvelope ? envelopeSchema.safeParse(raw) : null;
+  const quota = envelope?.success ? (envelope.data.buckets ?? {}) : raw;
+  const accountEmail = envelope?.success ? cleanOptionalText(envelope.data.email) : null;
+  const planLabel = envelope?.success ? cleanOptionalText(envelope.data.plan_tier) : null;
   const reported = windows.flatMap(([id, group, label]) => {
     const result = bucket.safeParse(quota[id]);
     if (!result.success || result.data.disabled) return [];
     const { remaining_fraction: remaining, reset_time: resetsAt } = result.data;
-    return [{ group, label, usedPercent: (1 - remaining) * 100, resetsAt: resetsAt ?? null }];
+    return [{ group, label, usedPercent: Number(((1 - remaining) * 100).toFixed(4)), resetsAt: resetsAt ?? null }];
   });
-  if (!reported.length) return { status: "error", message: "Antigravity CLI не передал лимиты в statusLine." };
-  return { status: "ok", windows: reported, accountEmail: null, planLabel: null, statusLineObservedAt: observedAt };
+  if (!reported.length) {
+    if (planLabel || accountEmail) {
+      return { status: "ok", windows: [], accountEmail, planLabel, statusLineObservedAt: observedAt };
+    }
+    return { status: "error", message: "Antigravity CLI не передал лимиты в statusLine." };
+  }
+  return { status: "ok", windows: reported, accountEmail, planLabel, statusLineObservedAt: observedAt };
 }
 
-// POSIX PTY via the standard library. The snapshot contains only documented quota fields.
+// POSIX PTY via the standard library. The snapshot contains only documented quota and account metadata fields.
 const probe = String.raw`
 import json, fcntl, os, pty, select, shlex, shutil, signal, struct, sys, tempfile, termios, time
 from pathlib import Path
@@ -45,10 +66,13 @@ buckets = {k: {f: quota[k][f] for f in fields if f in quota[k]}
            for k in ('gemini-5h', 'gemini-weekly', '3p-5h', '3p-weekly')
            if isinstance(quota.get(k), dict) and 'remaining_fraction' in quota[k]
            and not quota[k].get('disabled')}
-if buckets:
+email = data.get('email') if isinstance(data.get('email'), str) and data.get('email').strip() else None
+plan_tier = data.get('plan_tier') if isinstance(data.get('plan_tier'), str) and data.get('plan_tier').strip() else None
+if buckets or email or plan_tier:
+    payload = {'buckets': buckets, 'email': email, 'plan_tier': plan_tier}
     target = Path(sys.argv[1])
     part = target.with_name(str(os.getpid()))
-    part.write_text(json.dumps(buckets))
+    part.write_text(json.dumps(payload))
     part.replace(target)
 '''
 agy = next((path for cmd in sys.argv[1:] if (path := shutil.which(cmd))), None)
@@ -83,12 +107,22 @@ with tempfile.TemporaryDirectory(prefix='bb-agy-statusline-') as name:
     try:
         fcntl.ioctl(tty, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 110, 0, 0))
         deadline = time.monotonic() + 10
-        first = None
+        first_buckets = None
+        first_account = None
         while not cancelled and time.monotonic() < deadline:
             if snapshot.exists():
-                first = first or time.monotonic()
-                if time.monotonic() - first >= 0.5:
-                    break
+                try:
+                    parsed = json.loads(snapshot.read_text())
+                except Exception:
+                    parsed = None
+                if isinstance(parsed, dict) and parsed.get('buckets'):
+                    first_buckets = first_buckets or time.monotonic()
+                    if time.monotonic() - first_buckets >= 0.5:
+                        break
+                elif isinstance(parsed, dict) and (parsed.get('email') or parsed.get('plan_tier')):
+                    first_account = first_account or time.monotonic()
+                    if time.monotonic() - first_account >= 3.0:
+                        break
             if select.select([tty], [], [], 0.1)[0]:
                 try:
                     if not os.read(tty, 32768):
@@ -110,12 +144,19 @@ with tempfile.TemporaryDirectory(prefix='bb-agy-statusline-') as name:
         print(result)
 `;
 
-export async function readAntigravityStatusLine(signal?: AbortSignal): Promise<Usage> {
+export async function readAntigravityStatusLine(
+  signal?: AbortSignal,
+  options?: { preferredCommands?: readonly string[] },
+): Promise<Usage> {
   if (process.platform !== "darwin" && process.platform !== "linux") {
     return { status: "error", message: "Источник statusLine доступен на macOS и Linux." };
   }
   try {
-    const { stdout } = await run("python3", ["-c", probe, ...defaultAgyCandidates()], { signal, timeout: 14_000, maxBuffer: 128 * 1024 });
+    const { stdout } = await run(
+      "python3",
+      ["-c", probe, ...defaultAgyCandidates(options?.preferredCommands)],
+      { signal, timeout: 14_000, maxBuffer: 128 * 1024 },
+    );
     return parseStatusLineQuota(stdout.trim() ? JSON.parse(stdout) : null, Date.now());
   } catch (error) {
     signal?.throwIfAborted();

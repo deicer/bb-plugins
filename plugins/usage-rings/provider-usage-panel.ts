@@ -59,11 +59,22 @@ function snapshotContent(doc: Document, pluginId: string, result: NonNullable<Pa
     content.append(error);
   }
   if (result.usage.status !== "ok") return content;
-  const { statusLineObservedAt, windows } = result.usage;
-  for (const group of groupWindows(windows)) {
-    if (group.name) content.append(text("strong", group.name));
-    for (const window of group.windows) {
-      content.append(statusLineWindow(doc, window));
+  const { statusLineObservedAt, windows, accountEmail, planLabel } = result.usage;
+  if (windows.length === 0) {
+    const identity = [accountEmail, planLabel].filter(Boolean).join(" · ");
+    if (identity) content.append(text("strong", identity));
+    content.append(text(
+      "p",
+      planLabel
+        ? `Тариф ${planLabel} не отдаёт процентные 5-часовые и недельные лимиты.`
+        : "Провайдер не сообщил 5-часовой или недельный лимит.",
+    ));
+  } else {
+    for (const group of groupWindows(windows)) {
+      if (group.name) content.append(text("strong", group.name));
+      for (const window of group.windows) {
+        content.append(statusLineWindow(doc, window));
+      }
     }
   }
   if (statusLineObservedAt) {

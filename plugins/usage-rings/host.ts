@@ -9,9 +9,13 @@ export default experimental_defineHostEntry({
   handlers: {
     readResets: (input, context) => withCodex(AbortSignal.any([context.signal, context.lifecycle.signal]), client => readResets(client, input.expectedEmail)),
     consumeReset: (input, context) => withCodex(AbortSignal.any([context.signal, context.lifecycle.signal]), client => consumeReset(client, input)),
-    readAntigravityUsage: (_input, context) => readAntigravityUsage(AbortSignal.any([context.signal, context.lifecycle.signal])),
-    readAntigravityStatusLine: (_input, context) => readAntigravityStatusLine(
+    readAntigravityUsage: (input, context) => readAntigravityUsage(
       AbortSignal.any([context.signal, context.lifecycle.signal]),
+      { preferredCommands: input.preferredCommands },
+    ),
+    readAntigravityStatusLine: (input, context) => readAntigravityStatusLine(
+      AbortSignal.any([context.signal, context.lifecycle.signal]),
+      { preferredCommands: input.preferredCommands },
     ),
   },
 });
